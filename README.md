@@ -1,4 +1,4 @@
-# TextPro Studio v1.0
+# TextPro Studio v1.05
 
 轻量级纯 C++17 + 原生 Win32 / GDI+ 中文文本批处理工作台（64 位单文件，零外部 DLL 依赖，约 525 KB）。
 

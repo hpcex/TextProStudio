@@ -199,7 +199,7 @@ bool MainWindow::create(HINSTANCE hInst, int nCmdShow) {
     int posY = wa.top + (waH - initH) / 2;
 
     m_hwnd = CreateWindowExW(
-        0, wc.lpszClassName, L"TextPro Studio v1.0",
+        0, wc.lpszClassName, L"TextPro Studio v1.05",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         posX, posY, initW, initH,
         nullptr, nullptr, hInst, this);
