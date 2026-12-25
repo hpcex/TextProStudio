@@ -267,7 +267,7 @@ void MainWindow::createControls() {
                                     WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
                                     0, 0, 120, 260, m_hwnd, reinterpret_cast<HMENU>((INT_PTR)IDC_CMB_ENCODING), m_hInst, nullptr);
     SendMessageW(m_cmbEncoding, WM_SETFONT, (WPARAM)m_fontUi, TRUE);
-    const wchar_t *encs[] = { L"UTF-8", L"UTF-8 BOM", L"GBK", L"GB18030", L"Big5", L"UTF-16 LE", L"UTF-16 BE" };
+    const wchar_t *encs[] = { L"UTF-8", L"UTF-8 BOM", L"ANSI (GBK)", L"GB18030", L"Big5", L"UTF-16 LE", L"UTF-16 BE" };
     for (const wchar_t *e : encs) SendMessageW(m_cmbEncoding, CB_ADDSTRING, 0, (LPARAM)e);
     SendMessageW(m_cmbEncoding, CB_SETCURSEL, 0, 0);
 

@@ -246,7 +246,7 @@ std::wstring encodingName(Encoding enc) {
     case Encoding::Auto:    return L"自动检测";
     case Encoding::Utf8:    return L"UTF-8";
     case Encoding::Utf8Bom: return L"UTF-8 BOM";
-    case Encoding::Gbk:     return L"GBK";
+    case Encoding::Gbk:     return L"ANSI (GBK)";
     case Encoding::Gb18030: return L"GB18030";
     case Encoding::Big5:    return L"Big5";
     case Encoding::Utf16Le: return L"UTF-16 LE";
