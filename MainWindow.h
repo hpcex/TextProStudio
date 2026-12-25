@@ -18,6 +18,7 @@ public:
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     static LRESULT CALLBACK BtnSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR uid, DWORD_PTR ref);
+    static LRESULT CALLBACK EditDblClickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR uid, DWORD_PTR ref);
     LRESULT handleMessage(UINT msg, WPARAM wp, LPARAM lp);
 
     int s(int px) const { return MulDiv(px, m_dpi, 96); }

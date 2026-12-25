@@ -248,6 +248,26 @@ LRESULT CALLBACK MainWindow::BtnSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPA
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
+LRESULT CALLBACK MainWindow::EditDblClickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
+    if (msg == WM_LBUTTONDBLCLK) {
+        auto *self = reinterpret_cast<MainWindow *>(ref);
+        std::wstring clip = getClipboardText(self->m_hwnd);
+        if (!clip.empty()) {
+            if (hwnd == self->m_editor) {
+                self->pushUndoSnapshot();
+                self->setEditorText(clip);
+                self->m_statusLeft = L"已双击读取剪贴板文本";
+                InvalidateRect(self->m_hwnd, &self->m_rcStatus, FALSE);
+            } else {
+                SetWindowTextW(hwnd, clip.c_str());
+                if (hwnd == self->m_txtFind) self->updateMatchCount();
+            }
+            return 0;
+        }
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 HWND MainWindow::addButton(int id, const wchar_t *text, bool primary) {
     HWND h = CreateWindowExW(0, L"BUTTON", text,
                              WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
@@ -289,6 +309,7 @@ void MainWindow::createControls() {
     SendMessageW(m_editor, WM_SETFONT, (WPARAM)m_fontEditor, TRUE);
     SendMessageW(m_editor, EM_EXLIMITTEXT, 0, 64 * 1024 * 1024);
     SendMessageW(m_editor, EM_SETEVENTMASK, 0, ENM_CHANGE);
+    SetWindowSubclass(m_editor, EditDblClickProc, 2, reinterpret_cast<DWORD_PTR>(this));
 
     // Sidebar tab switcher buttons
     m_btnTabConvert = addButton(IDC_TAB_CONVERT, L"转换与排版");
@@ -341,11 +362,13 @@ void MainWindow::createControls() {
                                      0, 0, 200, 32, m_hwnd, reinterpret_cast<HMENU>((INT_PTR)IDC_TXT_FIND), m_hInst, nullptr));
     SendMessageW(m_txtFind, WM_SETFONT, (WPARAM)m_fontUi, TRUE);
     SendMessageW(m_txtFind, EM_SETCUEBANNER, TRUE, (LPARAM)L"查找内容（支持正则表达式）...");
+    SetWindowSubclass(m_txtFind, EditDblClickProc, 2, reinterpret_cast<DWORD_PTR>(this));
 
     m_txtReplace = reg1(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP,
                                         0, 0, 200, 32, m_hwnd, reinterpret_cast<HMENU>((INT_PTR)IDC_TXT_REPLACE), m_hInst, nullptr));
     SendMessageW(m_txtReplace, WM_SETFONT, (WPARAM)m_fontUi, TRUE);
     SendMessageW(m_txtReplace, EM_SETCUEBANNER, TRUE, (LPARAM)L"替换为...");
+    SetWindowSubclass(m_txtReplace, EditDblClickProc, 2, reinterpret_cast<DWORD_PTR>(this));
 
     m_chkRegex = reg1(CreateWindowExW(0, L"BUTTON", L"正则表达式", WS_CHILD | BS_AUTOCHECKBOX,
                                       0, 0, 110, 24, m_hwnd, reinterpret_cast<HMENU>((INT_PTR)IDC_CHK_REGEX), m_hInst, nullptr));
