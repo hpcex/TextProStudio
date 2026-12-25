@@ -529,31 +529,94 @@ std::wstring convertSimpToTrad(const std::wstring &text, bool enhanced, bool con
 std::wstring smartParagraphReflow(const std::wstring &text) {
     std::wstring le;
     auto lines = splitLines(text, le);
-    std::vector<std::wstring> paras;
-    std::wstring cur;
 
-    auto isParaEnd = [](wchar_t c) {
-        return c == 0x3002 || c == 0xFF01 || c == 0xFF1F || c == 0x201D ||
-               c == 0x300D || c == 0x2026 || c == L'.' || c == L'!' || c == L'?' || c == L':';
+    auto visualWidth = [](const std::wstring &s) -> int {
+        int w = 0;
+        for (wchar_t c : s) w += (c < 0x80) ? 1 : 2;
+        return w;
     };
 
+    auto hasIndent = [](const std::wstring &raw) -> bool {
+        if (raw.empty()) return false;
+        if (raw[0] == 0x3000 || raw[0] == L'\t') return true;
+        if (raw.size() >= 2 && raw[0] == L' ' && raw[1] == L' ') return true;
+        return false;
+    };
+
+    auto isParaEnd = [](wchar_t c) -> bool {
+        return c == 0x3002 || c == 0xFF01 || c == 0xFF1F || c == 0x201D ||
+               c == 0x300D || c == 0x2026 || c == L'.' || c == L'!' || c == L'?';
+    };
+
+    // Pre-trim lines and gather visual widths to estimate full-line width
+    struct LineInfo {
+        std::wstring trimmed;
+        int width = 0;
+        bool indented = false;
+        bool blank = true;
+    };
+
+    std::vector<LineInfo> infos;
+    infos.reserve(lines.size());
+    std::vector<int> widths;
+    widths.reserve(lines.size());
+
     for (const auto &raw : lines) {
-        std::wstring t = trimSpaces(raw, true, true);
-        if (t.empty()) {
+        LineInfo li;
+        li.indented = hasIndent(raw);
+        li.trimmed = trimSpaces(raw, true, true);
+        li.blank = li.trimmed.empty();
+        li.width = visualWidth(li.trimmed);
+        if (!li.blank) widths.push_back(li.width);
+        infos.push_back(std::move(li));
+    }
+
+    int typicalW = 0;
+    if (!widths.empty()) {
+        std::sort(widths.begin(), widths.end());
+        typicalW = widths[(widths.size() - 1) * 3 / 4]; // 75th percentile line width
+    }
+    int shortLineThreshold = (typicalW >= 20) ? (typicalW * 85 / 100) : 0;
+
+    std::vector<std::wstring> paras;
+    std::wstring cur;
+    int prevLineWidth = 0;
+
+    for (size_t i = 0; i < infos.size(); ++i) {
+        const auto &li = infos[i];
+        if (li.blank) {
             if (!cur.empty()) {
                 paras.push_back(L"\u3000\u3000" + cur);
                 cur.clear();
             }
+            prevLineWidth = 0;
             continue;
         }
-        if (!cur.empty() && isParaEnd(cur.back())) {
-            paras.push_back(L"\u3000\u3000" + cur);
-            cur = t;
-        } else {
-            cur.append(t);
+
+        bool startNewPara = false;
+        if (!cur.empty()) {
+            if (li.indented) {
+                // Next line explicitly starts with indentation -> new paragraph
+                startNewPara = true;
+            } else if (shortLineThreshold > 0 && prevLineWidth < shortLineThreshold &&
+                       (isParaEnd(cur.back()) || prevLineWidth < typicalW * 55 / 100)) {
+                // Previous line was noticeably shorter than a full line and ended a sentence/heading
+                startNewPara = true;
+            }
         }
+
+        if (startNewPara) {
+            paras.push_back(L"\u3000\u3000" + cur);
+            cur = li.trimmed;
+        } else {
+            cur.append(li.trimmed);
+        }
+        prevLineWidth = li.width;
     }
-    if (!cur.empty()) paras.push_back(L"\u3000\u3000" + cur);
+
+    if (!cur.empty()) {
+        paras.push_back(L"\u3000\u3000" + cur);
+    }
     return joinLines(paras, le + le);
 }
 
