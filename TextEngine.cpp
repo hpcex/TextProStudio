@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <regex>
 #include <cwctype>
+#include <string_view>
 
 namespace tp {
 
@@ -144,6 +145,40 @@ std::wstring winLCMapChinese(const std::wstring &input, DWORD mapFlags) {
     if (need <= 0) return input;
     std::wstring out((size_t)need, L'\0');
     LCMapStringEx(LOCALE_NAME_INVARIANT, mapFlags, input.c_str(), (int)input.size(), &out[0], need, nullptr, nullptr, 0);
+    return out;
+}
+
+std::vector<std::wstring_view> splitLineViews(const std::wstring &text, std::wstring &lineEnding) {
+    lineEnding = (text.find(L"\r\n") != std::wstring::npos) ? L"\r\n" : L"\n";
+    std::vector<std::wstring_view> lines;
+    lines.reserve(text.size() / 24 + 16);
+    const wchar_t *base = text.data();
+    size_t start = 0;
+    const size_t n = text.size();
+    for (size_t i = 0; i < n; ++i) {
+        if (base[i] == L'\n') {
+            size_t end = (i > start && base[i - 1] == L'\r') ? (i - 1) : i;
+            lines.emplace_back(base + start, end - start);
+            start = i + 1;
+        } else if (base[i] == L'\r' && (i + 1 >= n || base[i + 1] != L'\n')) {
+            lines.emplace_back(base + start, i - start);
+            start = i + 1;
+        }
+    }
+    lines.emplace_back(base + start, n - start);
+    return lines;
+}
+
+std::wstring joinLineViews(const std::vector<std::wstring_view> &lines, const std::wstring &sep) {
+    if (lines.empty()) return {};
+    size_t total = 0;
+    for (const auto &l : lines) total += l.size() + sep.size();
+    std::wstring out;
+    out.reserve(total);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (i > 0) out.append(sep);
+        out.append(lines[i].data(), lines[i].size());
+    }
     return out;
 }
 
@@ -776,47 +811,47 @@ std::wstring englishToLower(const std::wstring &text) {
 
 std::wstring deduplicateLines(const std::wstring &text) {
     std::wstring le;
-    auto lines = splitLines(text, le);
-    std::unordered_set<std::wstring> seen;
+    auto lines = splitLineViews(text, le);
+    std::unordered_set<std::wstring_view> seen;
     seen.reserve(lines.size());
-    std::vector<std::wstring> out;
+    std::vector<std::wstring_view> out;
     out.reserve(lines.size());
     for (const auto &l : lines) {
         if (seen.insert(l).second) out.push_back(l);
     }
-    return joinLines(out, le);
+    return joinLineViews(out, le);
 }
 
 std::wstring sortLinesAsc(const std::wstring &text) {
     std::wstring le;
-    auto lines = splitLines(text, le);
-    std::stable_sort(lines.begin(), lines.end());
-    return joinLines(lines, le);
+    auto lines = splitLineViews(text, le);
+    std::sort(lines.begin(), lines.end());
+    return joinLineViews(lines, le);
 }
 
 std::wstring sortLinesDesc(const std::wstring &text) {
     std::wstring le;
-    auto lines = splitLines(text, le);
-    std::stable_sort(lines.begin(), lines.end(), [](const std::wstring &a, const std::wstring &b) {
+    auto lines = splitLineViews(text, le);
+    std::sort(lines.begin(), lines.end(), [](std::wstring_view a, std::wstring_view b) {
         return a > b;
     });
-    return joinLines(lines, le);
+    return joinLineViews(lines, le);
 }
 
 std::wstring sortLinesByLength(const std::wstring &text) {
     std::wstring le;
-    auto lines = splitLines(text, le);
-    std::stable_sort(lines.begin(), lines.end(), [](const std::wstring &a, const std::wstring &b) {
+    auto lines = splitLineViews(text, le);
+    std::stable_sort(lines.begin(), lines.end(), [](std::wstring_view a, std::wstring_view b) {
         return a.size() < b.size();
     });
-    return joinLines(lines, le);
+    return joinLineViews(lines, le);
 }
 
 std::wstring reverseLines(const std::wstring &text) {
     std::wstring le;
-    auto lines = splitLines(text, le);
+    auto lines = splitLineViews(text, le);
     std::reverse(lines.begin(), lines.end());
-    return joinLines(lines, le);
+    return joinLineViews(lines, le);
 }
 
 std::wstring filterLines(const std::wstring &text, const std::wstring &pattern,

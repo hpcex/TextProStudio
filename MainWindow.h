@@ -36,10 +36,11 @@ private:
 
     void openFilePath(const std::wstring &path);
     void pushUndoSnapshot();
+    void pushUndoSnapshot(std::wstring &&snapshot);
     void applyTransform(const std::wstring &actionName, const std::function<std::wstring(const std::wstring &)> &fn);
-    void updateStatusBar();
+    void updateStatusBar(const std::wstring *cachedText = nullptr);
     void updateDictInfo();
-    void updateMatchCount();
+    void updateMatchCount(const std::wstring *cachedText = nullptr);
     tp::Encoding selectedEncoding() const;
 
     // Command handlers

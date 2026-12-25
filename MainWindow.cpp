@@ -874,10 +874,20 @@ std::wstring MainWindow::getEditorText() const {
 
 void MainWindow::setEditorText(const std::wstring &text) {
     m_updatingEditor = true;
-    SetWindowTextW(m_editor, text.c_str());
+    SendMessageW(m_editor, WM_SETREDRAW, FALSE, 0);
+    if (m_hRichEdit) {
+        SETTEXTEX stx{ ST_DEFAULT, 1200 }; // UTF-16LE fast path
+        SendMessageW(m_editor, EM_SETTEXTEX, (WPARAM)&stx, (LPARAM)text.c_str());
+    } else {
+        SetWindowTextW(m_editor, text.c_str());
+    }
+    SendMessageW(m_editor, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(m_editor, nullptr, TRUE);
     m_updatingEditor = false;
-    updateStatusBar();
-    updateMatchCount();
+    updateStatusBar(&text);
+    if (m_activeTab == 1) {
+        updateMatchCount(&text);
+    }
 }
 
 std::wstring MainWindow::getControlText(HWND h) const {
@@ -900,8 +910,12 @@ tp::Encoding MainWindow::selectedEncoding() const {
 }
 
 void MainWindow::pushUndoSnapshot() {
+    pushUndoSnapshot(getEditorText());
+}
+
+void MainWindow::pushUndoSnapshot(std::wstring &&snapshot) {
     if (m_undoStack.size() >= 30) m_undoStack.erase(m_undoStack.begin());
-    m_undoStack.push_back(getEditorText());
+    m_undoStack.push_back(std::move(snapshot));
     EnableWindow(m_btnUndo, TRUE);
     InvalidateRect(m_btnUndo, nullptr, FALSE);
 }
@@ -919,16 +933,18 @@ void MainWindow::applyTransform(const std::wstring &actionName, const std::funct
         InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
         return;
     }
-    pushUndoSnapshot();
+    size_t beforeSz = before.size();
+    pushUndoSnapshot(std::move(before));
     setEditorText(after);
     wchar_t buf[128];
-    wsprintfW(buf, L"%s完成（%Iu -> %Iu 字）", actionName.c_str(), before.size(), after.size());
+    wsprintfW(buf, L"%s完成（%Iu -> %Iu 字）", actionName.c_str(), beforeSz, after.size());
     m_statusLeft = buf;
     InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
 }
 
-void MainWindow::updateStatusBar() {
-    std::wstring t = getEditorText();
+void MainWindow::updateStatusBar(const std::wstring *cachedText) {
+    std::wstring owned;
+    const std::wstring &t = cachedText ? *cachedText : (owned = getEditorText());
     size_t chars = 0;
     size_t lines = t.empty() ? 0 : 1;
     for (wchar_t c : t) {
@@ -949,10 +965,17 @@ void MainWindow::updateDictInfo() {
     SetWindowTextW(m_lblDict, buf);
 }
 
-void MainWindow::updateMatchCount() {
+void MainWindow::updateMatchCount(const std::wstring *cachedText) {
     if (!m_txtFind || !m_lblMatch) return;
+    std::wstring needle = getControlText(m_txtFind);
+    if (needle.empty()) {
+        SetWindowTextW(m_lblMatch, L"匹配: 0 处");
+        return;
+    }
+    std::wstring owned;
+    const std::wstring &t = cachedText ? *cachedText : (owned = getEditorText());
     std::wstring err;
-    int cnt = tp::countMatches(getEditorText(), getControlText(m_txtFind),
+    int cnt = tp::countMatches(t, needle,
                                SendMessageW(m_chkRegex, BM_GETCHECK, 0, 0) == BST_CHECKED,
                                SendMessageW(m_chkIgnoreCase, BM_GETCHECK, 0, 0) == BST_CHECKED, err);
     if (!err.empty()) {
