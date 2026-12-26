@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include <algorithm>
+#include <chrono>
 using std::min;
 using std::max;
 #include <commctrl.h>
@@ -28,8 +29,8 @@ enum ControlId {
     IDC_TAB_CONVERT,
     IDC_TAB_FIND,
 
-    IDC_BTN_T2S_ENH,
-    IDC_BTN_S2T_ENH,
+    IDC_BTN_T2S,
+    IDC_BTN_S2T,
     IDC_BTN_IMPORT_CSR,
     IDC_CHK_QUOTES,
     IDC_LBL_DICT,
@@ -42,8 +43,6 @@ enum ControlId {
     IDC_BTN_STRIP_HTML,
     IDC_BTN_TO_LF,
     IDC_BTN_TO_CRLF,
-    IDC_BTN_T2S_BASE,
-    IDC_BTN_S2T_BASE,
     IDC_BTN_FULL_TO_HALF,
     IDC_BTN_HALF_TO_FULL,
     IDC_BTN_EN2CN,
@@ -164,7 +163,7 @@ void MainWindow::destroyFonts() {
 
 bool MainWindow::create(HINSTANCE hInst, int nCmdShow) {
     m_hInst = hInst;
-    m_dict = tp::createBuiltinDictionary();
+    m_dict = tp::createEmptyCustomDictionary();
     m_hRichEdit = LoadLibraryW(L"Msftedit.dll");
 
     m_brWhite = CreateSolidBrush(RGB(255, 255, 255));
@@ -199,7 +198,7 @@ bool MainWindow::create(HINSTANCE hInst, int nCmdShow) {
     int posY = wa.top + (waH - initH) / 2;
 
     m_hwnd = CreateWindowExW(
-        0, wc.lpszClassName, L"TextPro Studio v1.05",
+        0, wc.lpszClassName, L"TextPro Studio v1.06",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         posX, posY, initW, initH,
         nullptr, nullptr, hInst, this);
@@ -249,13 +248,61 @@ LRESULT CALLBACK MainWindow::BtnSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPA
 }
 
 LRESULT CALLBACK MainWindow::EditDblClickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
+    auto *self = reinterpret_cast<MainWindow *>(ref);
+    if (hwnd == self->m_editor) {
+        if (msg == WM_PASTE || msg == EM_PASTESPECIAL) {
+            self->onEditorPaste();
+            return 0;
+        }
+        if (msg == WM_KEYDOWN) {
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            if ((ctrl && !alt && wp == 'V') || (shift && !ctrl && !alt && wp == VK_INSERT)) {
+                self->onEditorPaste();
+                return 0;
+            }
+            if (ctrl && !alt && !shift && wp == 'Z') {
+                self->onUndo();
+                return 0;
+            }
+            if (self->m_largeMode && ctrl && !alt && wp == 'C') {
+                DWORD s0 = 0, s1 = 0;
+                SendMessageW(hwnd, EM_GETSEL, (WPARAM)&s0, (LPARAM)&s1);
+                GETTEXTLENGTHEX gtl{ GTL_NUMCHARS, 1200 };
+                LRESULT rlen = SendMessageW(hwnd, EM_GETTEXTLENGTHEX, (WPARAM)&gtl, 0);
+                if (s0 == 0 && (LRESULT)s1 >= rlen && rlen > 0) {
+                    copyTextToClipboard(self->m_hwnd, self->m_largeDoc);
+                    self->m_statusLeft = L"已复制全部全量文本到剪贴板";
+                    InvalidateRect(self->m_hwnd, &self->m_rcStatus, FALSE);
+                    return 0;
+                }
+            }
+        }
+        if (msg == WM_CHAR) {
+            // Swallow Ctrl+V (0x16) and Ctrl+Z (0x1A) so RichEdit never runs its internal O(N^2) paste/undo
+            if (wp == 0x16 || wp == 0x1A) return 0;
+        }
+        if (msg == WM_COPY && self->m_largeMode) {
+            DWORD s0 = 0, s1 = 0;
+            SendMessageW(hwnd, EM_GETSEL, (WPARAM)&s0, (LPARAM)&s1);
+            GETTEXTLENGTHEX gtl{ GTL_NUMCHARS, 1200 };
+            LRESULT rlen = SendMessageW(hwnd, EM_GETTEXTLENGTHEX, (WPARAM)&gtl, 0);
+            if (s0 == 0 && (LRESULT)s1 >= rlen && rlen > 0) {
+                copyTextToClipboard(self->m_hwnd, self->m_largeDoc);
+                self->m_statusLeft = L"已复制全部全量文本到剪贴板";
+                InvalidateRect(self->m_hwnd, &self->m_rcStatus, FALSE);
+                return 0;
+            }
+        }
+    }
     if (msg == WM_LBUTTONDBLCLK) {
-        auto *self = reinterpret_cast<MainWindow *>(ref);
         std::wstring clip = getClipboardText(self->m_hwnd);
         if (!clip.empty()) {
             if (hwnd == self->m_editor) {
-                self->pushUndoSnapshot();
-                self->setEditorText(clip);
+                if (self->m_largeMode) self->pushUndoSnapshot(std::move(self->m_largeDoc));
+                else self->pushUndoSnapshot();
+                self->setEditorText(std::move(clip));
                 self->m_statusLeft = L"已双击读取剪贴板文本";
                 InvalidateRect(self->m_hwnd, &self->m_rcStatus, FALSE);
             } else {
@@ -306,6 +353,12 @@ void MainWindow::createControls() {
     m_editor = CreateWindowExW(0, editCls, L"",
                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL,
                                0, 0, 400, 400, m_hwnd, reinterpret_cast<HMENU>((INT_PTR)IDC_EDITOR), m_hInst, nullptr);
+    if (m_hRichEdit) {
+        RevokeDragDrop(m_editor);
+        SendMessageW(m_editor, EM_SETTEXTMODE, TM_PLAINTEXT | TM_SINGLELEVELUNDO, 0);
+        SendMessageW(m_editor, EM_SETUNDOLIMIT, 0, 0);
+        SendMessageW(m_editor, EM_SETBKGNDCOLOR, 0, RGB(255, 255, 255));
+    }
     SendMessageW(m_editor, WM_SETFONT, (WPARAM)m_fontEditor, TRUE);
     SendMessageW(m_editor, EM_EXLIMITTEXT, 0, 64 * 1024 * 1024);
     SendMessageW(m_editor, EM_SETEVENTMASK, 0, ENM_CHANGE);
@@ -317,8 +370,8 @@ void MainWindow::createControls() {
 
     // === Tab 0: Convert & Format ===
     auto reg0 = [&](HWND h) { m_tab0Controls.push_back(h); return h; };
-    m_btnT2SEnh = reg0(addButton(IDC_BTN_T2S_ENH, L"繁→简(增强)", true));
-    m_btnS2TEnh = reg0(addButton(IDC_BTN_S2T_ENH, L"简→繁(增强)"));
+    m_btnT2S = reg0(addButton(IDC_BTN_T2S, L"繁体 → 简体", true));
+    m_btnS2T = reg0(addButton(IDC_BTN_S2T, L"简体 → 繁体"));
     m_btnImportCsr = reg0(addButton(IDC_BTN_IMPORT_CSR, L"导入 .csr"));
 
     m_chkQuotes = reg0(CreateWindowExW(0, L"BUTTON", L"同步转换直角引号 (「」『』 ↔ “”‘’)",
@@ -341,8 +394,6 @@ void MainWindow::createControls() {
     m_btnToLf = reg0(addButton(IDC_BTN_TO_LF, L"换行转 LF"));
     m_btnToCrlf = reg0(addButton(IDC_BTN_TO_CRLF, L"换行转 CRLF"));
 
-    m_btnT2SBase = reg0(addButton(IDC_BTN_T2S_BASE, L"繁→简(基础)"));
-    m_btnS2TBase = reg0(addButton(IDC_BTN_S2T_BASE, L"简→繁(基础)"));
     m_btnFullToHalf = reg0(addButton(IDC_BTN_FULL_TO_HALF, L"全角→半角"));
     m_btnHalfToFull = reg0(addButton(IDC_BTN_HALF_TO_FULL, L"半角→全角"));
     m_btnEn2Cn = reg0(addButton(IDC_BTN_EN2CN, L"英标→中标"));
@@ -395,6 +446,7 @@ void MainWindow::switchTab(int tabIndex) {
     m_activeTab = tabIndex;
     for (HWND h : m_tab0Controls) ShowWindow(h, tabIndex == 0 ? SW_SHOW : SW_HIDE);
     for (HWND h : m_tab1Controls) ShowWindow(h, tabIndex == 1 ? SW_SHOW : SW_HIDE);
+    if (tabIndex == 1) updateMatchCount();
     InvalidateRect(m_btnTabConvert, nullptr, FALSE);
     InvalidateRect(m_btnTabFind, nullptr, FALSE);
     InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -477,15 +529,15 @@ void MainWindow::layoutControls() {
         if (b2) MoveWindow(b2, x + (bw + bgap) * 2, y, totalW - (bw + bgap) * 2, bh, TRUE);
     };
 
-    // === Card 1: Enhanced T2S/S2T ===
+    // === Card 1: Unified T2S/S2T ===
     {
         int ix = cx + cpad, iw = cw - cpad * 2;
         int iy = cy + cpad;
         int w1 = (iw - bgap * 2) * 3 / 8;
         int w2 = w1;
         int w3 = iw - w1 - w2 - bgap * 2;
-        MoveWindow(m_btnT2SEnh, ix, iy, w1, bh, TRUE);
-        MoveWindow(m_btnS2TEnh, ix + w1 + bgap, iy, w2, bh, TRUE);
+        MoveWindow(m_btnT2S, ix, iy, w1, bh, TRUE);
+        MoveWindow(m_btnS2T, ix + w1 + bgap, iy, w2, bh, TRUE);
         MoveWindow(m_btnImportCsr, ix + w1 + w2 + bgap * 2, iy, w3, bh, TRUE);
         iy += bh + s(7);
         MoveWindow(m_chkQuotes, ix, iy, iw, s(22), TRUE);
@@ -521,15 +573,13 @@ void MainWindow::layoutControls() {
         cy = iy + s(8);
     }
 
-    // === Card 3: Basic T2S, Width, Punct, Case ===
+    // === Card 3: Width, Punct, Case ===
     {
         int ix = cx + cpad, iw = cw - cpad * 2;
         int iy = cy + cpad;
-        placeRow3(ix, iy, iw, m_btnT2SBase, m_btnS2TBase, m_btnFullToHalf);
+        placeRow3(ix, iy, iw, m_btnFullToHalf, m_btnHalfToFull, m_btnEn2Cn);
         iy += bh + bgap;
-        placeRow3(ix, iy, iw, m_btnHalfToFull, m_btnEn2Cn, m_btnCn2En);
-        iy += bh + bgap;
-        placeRow3(ix, iy, iw, m_btnUpper, m_btnLower, nullptr);
+        placeRow3(ix, iy, iw, m_btnCn2En, m_btnUpper, m_btnLower);
         iy += bh + cpad;
         m_rcCard3 = { cx, cy, cx + cw, iy };
         cy = iy + s(8);
@@ -694,15 +744,15 @@ void MainWindow::drawOwnerButton(const DRAWITEMSTRUCT *dis) {
     COLORREF parentBg = RGB(255, 255, 255);
     if (id == IDC_BTN_PASTE || id == IDC_BTN_COPY_ALL || id == IDC_BTN_CLEAR || isTab) {
         parentBg = RGB(241, 245, 249);
-    } else if (id == IDC_BTN_T2S_ENH || id == IDC_BTN_S2T_ENH || id == IDC_BTN_IMPORT_CSR) {
+    } else if (id == IDC_BTN_T2S || id == IDC_BTN_S2T || id == IDC_BTN_IMPORT_CSR) {
         parentBg = RGB(240, 253, 250);
     } else if (id == IDC_BTN_REFLOW || id == IDC_BTN_STRIP_HTML || id == IDC_BTN_TO_LF || id == IDC_BTN_TO_CRLF) {
         parentBg = RGB(248, 250, 252);
     } else if (id == IDC_BTN_DEL_EMPTY || id == IDC_BTN_MERGE_EMPTY || id == IDC_BTN_TRIM_BOTH ||
                id == IDC_BTN_TRIM_START || id == IDC_BTN_TRIM_END) {
         parentBg = RGB(239, 246, 255);
-    } else if (id == IDC_BTN_T2S_BASE || id == IDC_BTN_S2T_BASE || id == IDC_BTN_FULL_TO_HALF ||
-               id == IDC_BTN_HALF_TO_FULL || id == IDC_BTN_EN2CN || id == IDC_BTN_CN2EN ||
+    } else if (id == IDC_BTN_FULL_TO_HALF || id == IDC_BTN_HALF_TO_FULL ||
+               id == IDC_BTN_EN2CN || id == IDC_BTN_CN2EN ||
                id == IDC_BTN_UPPER || id == IDC_BTN_LOWER) {
         parentBg = RGB(255, 251, 235);
     } else if (id == IDC_BTN_DEDUP || id == IDC_BTN_SORT_ASC || id == IDC_BTN_SORT_DESC ||
@@ -767,15 +817,15 @@ void MainWindow::drawOwnerButton(const DRAWITEMSTRUCT *dis) {
         setWhiteKey(Color(255, 255, 251, 235), Color(255, 254, 243, 199), Color(255, 251, 191, 36));
     } else if (id == IDC_BTN_STATS || id == IDC_BTN_TOOLS) {
         setWhiteKey(Color(255, 245, 243, 255), Color(255, 237, 233, 254), Color(255, 167, 139, 250));
-    } else if (id == IDC_BTN_S2T_ENH || id == IDC_BTN_IMPORT_CSR) {
+    } else if (id == IDC_BTN_S2T || id == IDC_BTN_IMPORT_CSR) {
         setWhiteKey(Color(255, 240, 253, 250), Color(255, 204, 251, 241), Color(255, 45, 212, 191));
     } else if (id == IDC_BTN_DEL_EMPTY || id == IDC_BTN_MERGE_EMPTY || id == IDC_BTN_TRIM_BOTH ||
                id == IDC_BTN_TRIM_START || id == IDC_BTN_TRIM_END) {
         setWhiteKey(Color(255, 239, 246, 255), Color(255, 219, 234, 254), Color(255, 96, 165, 250));
     } else if (id == IDC_BTN_STRIP_HTML || id == IDC_BTN_TO_LF || id == IDC_BTN_TO_CRLF) {
         setWhiteKey(Color(255, 240, 249, 255), Color(255, 224, 242, 254), Color(255, 56, 189, 248));
-    } else if (id == IDC_BTN_T2S_BASE || id == IDC_BTN_S2T_BASE || id == IDC_BTN_FULL_TO_HALF ||
-               id == IDC_BTN_HALF_TO_FULL || id == IDC_BTN_EN2CN || id == IDC_BTN_CN2EN ||
+    } else if (id == IDC_BTN_FULL_TO_HALF || id == IDC_BTN_HALF_TO_FULL ||
+               id == IDC_BTN_EN2CN || id == IDC_BTN_CN2EN ||
                id == IDC_BTN_UPPER || id == IDC_BTN_LOWER) {
         setWhiteKey(Color(255, 255, 251, 235), Color(255, 254, 243, 199), Color(255, 245, 158, 11));
     } else if (id == IDC_BTN_DEDUP || id == IDC_BTN_SORT_ASC || id == IDC_BTN_SORT_DESC ||
@@ -886,7 +936,31 @@ LRESULT MainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(m_hwnd, msg, wp, lp);
 }
 
-std::wstring MainWindow::getEditorText() const {
+namespace {
+constexpr size_t kLargeDocCharThreshold = 400000;
+constexpr size_t kLargeDocLineThreshold = 8000;
+constexpr size_t kPreviewHeadLines = 800;
+constexpr size_t kPreviewTailLines = 200;
+constexpr size_t kPreviewHeadMaxChars = 120000;
+constexpr size_t kPreviewTailMaxChars = 40000;
+
+void countCharsAndLines(const std::wstring &t, size_t &outChars, size_t &outLines) {
+    size_t chars = 0;
+    size_t lines = t.empty() ? 0 : 1;
+    const wchar_t *p = t.data();
+    const size_t n = t.size();
+    for (size_t i = 0; i < n; ++i) {
+        wchar_t c = p[i];
+        if (c == L'\r') continue;
+        if (c == L'\n') lines++;
+        else chars++;
+    }
+    outChars = chars;
+    outLines = lines;
+}
+} // namespace
+
+std::wstring MainWindow::readEditorControlText() const {
     int len = GetWindowTextLengthW(m_editor);
     if (len <= 0) return {};
     std::wstring text((size_t)len + 1, L'\0');
@@ -895,21 +969,111 @@ std::wstring MainWindow::getEditorText() const {
     return text;
 }
 
-void MainWindow::setEditorText(const std::wstring &text) {
+std::wstring MainWindow::getEditorText() const {
+    if (m_largeMode) return m_largeDoc;
+    return readEditorControlText();
+}
+
+const std::wstring &MainWindow::getFullTextRef(std::wstring &scratch) const {
+    if (m_largeMode) return m_largeDoc;
+    scratch = readEditorControlText();
+    return scratch;
+}
+
+void MainWindow::setRichEditTextRaw(const std::wstring &text) {
     m_updatingEditor = true;
     SendMessageW(m_editor, WM_SETREDRAW, FALSE, 0);
+    bool wasReadOnly = (GetWindowLongPtrW(m_editor, GWL_STYLE) & ES_READONLY) != 0;
+    if (wasReadOnly) SendMessageW(m_editor, EM_SETREADONLY, FALSE, 0);
     if (m_hRichEdit) {
         SETTEXTEX stx{ ST_DEFAULT, 1200 }; // UTF-16LE fast path
         SendMessageW(m_editor, EM_SETTEXTEX, (WPARAM)&stx, (LPARAM)text.c_str());
     } else {
         SetWindowTextW(m_editor, text.c_str());
     }
+    if (wasReadOnly) SendMessageW(m_editor, EM_SETREADONLY, TRUE, 0);
     SendMessageW(m_editor, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(m_editor, nullptr, TRUE);
     m_updatingEditor = false;
-    updateStatusBar(&text);
-    if (m_activeTab == 1) {
-        updateMatchCount(&text);
+}
+
+std::wstring MainWindow::buildLargePreview(const std::wstring &fullText, size_t totalChars, size_t totalLines) const {
+    const size_t n = fullText.size();
+    // Head slice: up to kPreviewHeadLines lines or kPreviewHeadMaxChars
+    size_t headEnd = 0;
+    size_t headLines = 0;
+    while (headEnd < n && headLines < kPreviewHeadLines && headEnd < kPreviewHeadMaxChars) {
+        if (fullText[headEnd] == L'\n') headLines++;
+        headEnd++;
+    }
+    while (headEnd > 0 && (fullText[headEnd - 1] == L'\r' || fullText[headEnd - 1] == L'\n')) headEnd--;
+
+    // Tail slice: up to kPreviewTailLines lines or kPreviewTailMaxChars (non-overlapping with head)
+    size_t tailStart = n;
+    size_t tailLines = 0;
+    size_t tailMin = std::max(headEnd, (n > kPreviewTailMaxChars) ? (n - kPreviewTailMaxChars) : 0);
+    while (tailStart > tailMin && tailLines < kPreviewTailLines) {
+        tailStart--;
+        if (fullText[tailStart] == L'\n' && tailStart + 1 < n) {
+            tailLines++;
+            if (tailLines >= kPreviewTailLines) {
+                tailStart++;
+                break;
+            }
+        }
+    }
+    while (tailStart < n && (fullText[tailStart] == L'\r' || fullText[tailStart] == L'\n')) tailStart++;
+
+    wchar_t banner[512];
+    wsprintfW(banner,
+              L"\r\n\r\n══════════════════════════════════════════════════════════════════\r\n"
+              L"  [大文件极速模式] 共 %Iu 行 · %Iu 字（当前预览首尾部分，全量数据常驻内存）\r\n"
+              L"  排序、去重、繁简转换、清理、查找替换、统计与另存导出均作用于【全量文本】\r\n"
+              L"══════════════════════════════════════════════════════════════════\r\n\r\n",
+              totalLines, totalChars);
+
+    std::wstring preview;
+    preview.reserve(headEnd + 300 + (n - tailStart));
+    preview.append(fullText.data(), headEnd);
+    preview.append(banner);
+    if (tailStart < n) {
+        preview.append(fullText.data() + tailStart, n - tailStart);
+    }
+    return preview;
+}
+
+void MainWindow::setEditorText(const std::wstring &text) {
+    std::wstring copy = text;
+    setEditorText(std::move(copy));
+}
+
+void MainWindow::setEditorText(std::wstring &&text) {
+    size_t chars = 0, lines = 0;
+    countCharsAndLines(text, chars, lines);
+    bool wantLarge = (text.size() > kLargeDocCharThreshold || lines > kLargeDocLineThreshold);
+
+    if (wantLarge) {
+        m_largeMode = true;
+        m_largeDoc = std::move(text);
+        m_largeChars = chars;
+        m_largeLines = lines;
+        m_largeFindCursor = 0;
+        std::wstring preview = buildLargePreview(m_largeDoc, chars, lines);
+        setRichEditTextRaw(preview);
+        SendMessageW(m_editor, EM_SETREADONLY, TRUE, 0);
+        updateStatusBar(&m_largeDoc, &chars, &lines);
+        if (m_activeTab == 1) updateMatchCount(&m_largeDoc);
+    } else {
+        m_largeMode = false;
+        m_largeDoc.clear();
+        m_largeDoc.shrink_to_fit();
+        m_largeChars = 0;
+        m_largeLines = 0;
+        m_largeFindCursor = 0;
+        SendMessageW(m_editor, EM_SETREADONLY, FALSE, 0);
+        setRichEditTextRaw(text);
+        updateStatusBar(&text, &chars, &lines);
+        if (m_activeTab == 1) updateMatchCount(&text);
     }
 }
 
@@ -937,54 +1101,86 @@ void MainWindow::pushUndoSnapshot() {
 }
 
 void MainWindow::pushUndoSnapshot(std::wstring &&snapshot) {
-    if (m_undoStack.size() >= 30) m_undoStack.erase(m_undoStack.begin());
+    constexpr size_t kMaxUndoWchars = 100ULL * 1024 * 1024; // ~200 MB cap
+    size_t totalWchars = snapshot.size();
+    for (const auto &u : m_undoStack) totalWchars += u.size();
+    while (!m_undoStack.empty() && (m_undoStack.size() >= 30 || totalWchars > kMaxUndoWchars)) {
+        totalWchars -= m_undoStack.front().size();
+        m_undoStack.erase(m_undoStack.begin());
+    }
     m_undoStack.push_back(std::move(snapshot));
     EnableWindow(m_btnUndo, TRUE);
     InvalidateRect(m_btnUndo, nullptr, FALSE);
 }
 
 void MainWindow::applyTransform(const std::wstring &actionName, const std::function<std::wstring(const std::wstring &)> &fn) {
-    std::wstring before = getEditorText();
-    if (before.empty()) {
+    auto t0 = std::chrono::steady_clock::now();
+    std::wstring scratch;
+    const std::wstring &beforeRef = getFullTextRef(scratch);
+    if (beforeRef.empty()) {
         m_statusLeft = L"当前编辑器为空";
         InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
         return;
     }
-    std::wstring after = fn(before);
-    if (after == before) {
+    std::wstring after = fn(beforeRef);
+    if (after == beforeRef) {
         m_statusLeft = actionName + L"：内容无变化";
         InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
         return;
     }
-    size_t beforeSz = before.size();
-    pushUndoSnapshot(std::move(before));
-    setEditorText(after);
-    wchar_t buf[128];
-    wsprintfW(buf, L"%s完成（%Iu -> %Iu 字）", actionName.c_str(), beforeSz, after.size());
+    size_t beforeSz = beforeRef.size();
+    size_t afterSz = after.size();
+    if (m_largeMode) {
+        pushUndoSnapshot(std::move(m_largeDoc));
+    } else {
+        pushUndoSnapshot(std::move(scratch));
+    }
+    setEditorText(std::move(after));
+    long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    wchar_t buf[160];
+    if (beforeSz == afterSz) {
+        wsprintfW(buf, L"%s完成（%Iu 字 · %I64d ms）", actionName.c_str(), afterSz, ms);
+    } else {
+        wsprintfW(buf, L"%s完成（%Iu -> %Iu 字 · %I64d ms）", actionName.c_str(), beforeSz, afterSz, ms);
+    }
     m_statusLeft = buf;
     InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
 }
 
-void MainWindow::updateStatusBar(const std::wstring *cachedText) {
-    std::wstring owned;
-    const std::wstring &t = cachedText ? *cachedText : (owned = getEditorText());
-    size_t chars = 0;
-    size_t lines = t.empty() ? 0 : 1;
-    for (wchar_t c : t) {
-        if (c == L'\r') continue;
-        if (c == L'\n') lines++;
-        else chars++;
+void MainWindow::updateStatusBar(const std::wstring *cachedText, size_t *knownChars, size_t *knownLines) {
+    size_t chars = 0, lines = 0;
+    if (knownChars && knownLines) {
+        chars = *knownChars;
+        lines = *knownLines;
+    } else if (m_largeMode && !cachedText) {
+        chars = m_largeChars;
+        lines = m_largeLines;
+    } else {
+        std::wstring owned;
+        const std::wstring &t = cachedText ? *cachedText : getFullTextRef(owned);
+        countCharsAndLines(t, chars, lines);
     }
-    wchar_t buf[128];
-    wsprintfW(buf, L"%Iu 字 | %Iu 行 | %s", chars, lines, tp::encodingName(m_currentEncoding).c_str());
+    wchar_t buf[160];
+    if (m_largeMode) {
+        wsprintfW(buf, L"%Iu 字 | %Iu 行 | %s · 极速模式", chars, lines, tp::encodingName(m_currentEncoding).c_str());
+    } else {
+        wsprintfW(buf, L"%Iu 字 | %Iu 行 | %s", chars, lines, tp::encodingName(m_currentEncoding).c_str());
+    }
     m_statusRight = buf;
     InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
 }
 
 void MainWindow::updateDictInfo() {
-    wchar_t buf[160];
-    wsprintfW(buf, L"词库：%s（词组 %d 条 + 单字 %d 条 + 引号 4 条）",
-              m_dict.name.c_str(), m_dict.phraseCount, m_dict.charCount);
+    auto st = tp::getBuiltinDictStats();
+    int totalChars = st.t2sChars + st.s2tChars;
+    int totalPhrases = st.t2sPhrases + st.s2tPhrases;
+    wchar_t buf[200];
+    if (m_dict.t2sRules.empty()) {
+        wsprintfW(buf, L"内置全量词库：单字 %d 条 · 词组 %d 条", totalChars, totalPhrases);
+    } else {
+        wsprintfW(buf, L"内置全量 + %s（扩展 %Iu 条）", m_dict.name.c_str(), m_dict.t2sRules.size());
+    }
     SetWindowTextW(m_lblDict, buf);
 }
 
@@ -995,12 +1191,16 @@ void MainWindow::updateMatchCount(const std::wstring *cachedText) {
         SetWindowTextW(m_lblMatch, L"匹配: 0 处");
         return;
     }
+    bool isRegex = (SendMessageW(m_chkRegex, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    bool ignoreCase = (SendMessageW(m_chkIgnoreCase, BM_GETCHECK, 0, 0) == BST_CHECKED);
     std::wstring owned;
-    const std::wstring &t = cachedText ? *cachedText : (owned = getEditorText());
+    const std::wstring &t = cachedText ? *cachedText : getFullTextRef(owned);
+    if (isRegex && t.size() > 2000000) {
+        SetWindowTextW(m_lblMatch, L"大文件正则：请点击下方按钮执行");
+        return;
+    }
     std::wstring err;
-    int cnt = tp::countMatches(t, needle,
-                               SendMessageW(m_chkRegex, BM_GETCHECK, 0, 0) == BST_CHECKED,
-                               SendMessageW(m_chkIgnoreCase, BM_GETCHECK, 0, 0) == BST_CHECKED, err);
+    int cnt = tp::countMatches(t, needle, isRegex, ignoreCase, err);
     if (!err.empty()) {
         SetWindowTextW(m_lblMatch, err.c_str());
     } else {
@@ -1011,6 +1211,7 @@ void MainWindow::updateMatchCount(const std::wstring *cachedText) {
 }
 
 void MainWindow::openFilePath(const std::wstring &path) {
+    auto t0 = std::chrono::steady_clock::now();
     std::string raw;
     if (!tp::readFileBytes(path, raw)) {
         MessageBoxW(m_hwnd, (L"打开文件失败：" + path).c_str(), L"错误", MB_OK | MB_ICONERROR);
@@ -1040,21 +1241,24 @@ void MainWindow::openFilePath(const std::wstring &path) {
 
     m_undoStack.clear();
     EnableWindow(m_btnUndo, FALSE);
-    setEditorText(text);
+    setEditorText(std::move(text));
+    long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
     wchar_t buf[256];
-    wsprintfW(buf, L"已打开 %s（%s · %Iu 字节）",
-              m_displayFileName.c_str(), tp::encodingName(detected).c_str(), m_rawFileBytes.size());
+    wsprintfW(buf, L"已打开 %s（%s · %Iu 字节 · %I64d ms）",
+              m_displayFileName.c_str(), tp::encodingName(detected).c_str(), m_rawFileBytes.size(), ms);
     m_statusLeft = buf;
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void MainWindow::onCommand(int id, int notifyCode, HWND) {
-    if (id == IDC_EDITOR && notifyCode == EN_CHANGE && !m_updatingEditor) {
+    if (id == IDC_EDITOR && notifyCode == EN_CHANGE && !m_updatingEditor && !m_largeMode) {
         updateStatusBar();
-        updateMatchCount();
+        if (m_activeTab == 1) updateMatchCount();
         return;
     }
     if ((id == IDC_TXT_FIND && notifyCode == EN_CHANGE) || id == IDC_CHK_REGEX || id == IDC_CHK_IGNORE_CASE) {
+        m_largeFindCursor = 0;
         updateMatchCount();
         return;
     }
@@ -1077,34 +1281,45 @@ void MainWindow::onCommand(int id, int notifyCode, HWND) {
     case IDC_TAB_FIND: switchTab(1); break;
 
     case IDC_BTN_PASTE: {
+        auto t0 = std::chrono::steady_clock::now();
         std::wstring clip = getClipboardText(m_hwnd);
         if (!clip.empty()) {
-            pushUndoSnapshot();
-            setEditorText(clip);
-            m_statusLeft = L"已从剪贴板粘贴覆盖";
+            if (m_largeMode) pushUndoSnapshot(std::move(m_largeDoc));
+            else pushUndoSnapshot();
+            setEditorText(std::move(clip));
+            long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            wchar_t buf[128];
+            wsprintfW(buf, L"已从剪贴板粘贴覆盖（%I64d ms）", ms);
+            m_statusLeft = buf;
             InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
         }
         break;
     }
-    case IDC_BTN_COPY_ALL:
-        copyTextToClipboard(m_hwnd, getEditorText());
+    case IDC_BTN_COPY_ALL: {
+        std::wstring scratch;
+        copyTextToClipboard(m_hwnd, getFullTextRef(scratch));
         m_statusLeft = L"已复制全部文本到剪贴板";
         InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
         break;
-    case IDC_BTN_CLEAR:
-        if (!getEditorText().empty()) {
-            pushUndoSnapshot();
-            setEditorText(L"");
+    }
+    case IDC_BTN_CLEAR: {
+        std::wstring scratch;
+        if (!getFullTextRef(scratch).empty()) {
+            if (m_largeMode) pushUndoSnapshot(std::move(m_largeDoc));
+            else pushUndoSnapshot(std::move(scratch));
+            setEditorText(std::wstring());
             m_statusLeft = L"已清空编辑器";
             InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
         }
         break;
+    }
 
-    case IDC_BTN_T2S_ENH:
-        applyTransform(L"繁→简(增强)", [&](const std::wstring &s) { return tp::convertTradToSimp(s, true, convQuotes, m_dict); });
+    case IDC_BTN_T2S:
+        applyTransform(L"繁体 → 简体", [&](const std::wstring &s) { return tp::convertTradToSimp(s, convQuotes, m_dict); });
         break;
-    case IDC_BTN_S2T_ENH:
-        applyTransform(L"简→繁(增强)", [&](const std::wstring &s) { return tp::convertSimpToTrad(s, true, convQuotes, m_dict); });
+    case IDC_BTN_S2T:
+        applyTransform(L"简体 → 繁体", [&](const std::wstring &s) { return tp::convertSimpToTrad(s, convQuotes, m_dict); });
         break;
     case IDC_BTN_IMPORT_CSR: onImportCsr(); break;
 
@@ -1118,12 +1333,6 @@ void MainWindow::onCommand(int id, int notifyCode, HWND) {
     case IDC_BTN_TO_LF: applyTransform(L"换行转 LF", [](const std::wstring &s) { return tp::convertLineEndings(s, false); }); break;
     case IDC_BTN_TO_CRLF: applyTransform(L"换行转 CRLF", [](const std::wstring &s) { return tp::convertLineEndings(s, true); }); break;
 
-    case IDC_BTN_T2S_BASE:
-        applyTransform(L"繁→简(基础)", [&](const std::wstring &s) { return tp::convertTradToSimp(s, false, false, m_dict); });
-        break;
-    case IDC_BTN_S2T_BASE:
-        applyTransform(L"简→繁(基础)", [&](const std::wstring &s) { return tp::convertSimpToTrad(s, false, false, m_dict); });
-        break;
     case IDC_BTN_FULL_TO_HALF: applyTransform(L"全角→半角", tp::fullWidthToHalfWidth); break;
     case IDC_BTN_HALF_TO_FULL: applyTransform(L"半角→全角", tp::halfWidthToFullWidth); break;
     case IDC_BTN_EN2CN: applyTransform(L"英标→中标", tp::punctEnToCn); break;
@@ -1142,6 +1351,78 @@ void MainWindow::onCommand(int id, int notifyCode, HWND) {
     case IDC_BTN_KEEP_LINES: onFilterLines(true); break;
     case IDC_BTN_DEL_LINES: onFilterLines(false); break;
     }
+}
+
+void MainWindow::onEditorPaste() {
+    auto t0 = std::chrono::steady_clock::now();
+    std::wstring clip = getClipboardText(m_hwnd);
+    if (clip.empty()) return;
+
+    size_t clipChars = 0, clipLines = 0;
+    countCharsAndLines(clip, clipChars, clipLines);
+    bool clipIsLarge = (clip.size() > kLargeDocCharThreshold || clipLines > kLargeDocLineThreshold);
+
+    if (m_largeMode) {
+        pushUndoSnapshot(std::move(m_largeDoc));
+        setEditorText(std::move(clip));
+        long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        wchar_t buf[160];
+        wsprintfW(buf, L"已粘贴 %Iu 行 · %Iu 字（%I64d ms）", clipLines, clipChars, ms);
+        m_statusLeft = buf;
+        InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+        return;
+    }
+
+    DWORD selStart = 0, selEnd = 0;
+    SendMessageW(m_editor, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+    std::wstring cur = readEditorControlText();
+    size_t curRichLen = 0;
+    for (wchar_t c : cur) if (c != L'\r') curRichLen++;
+
+    if (cur.empty() || (selStart == 0 && selEnd >= curRichLen)) {
+        if (!cur.empty()) pushUndoSnapshot(std::move(cur));
+        setEditorText(std::move(clip));
+        long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        wchar_t buf[160];
+        wsprintfW(buf, L"已粘贴 %Iu 行 · %Iu 字（%I64d ms）", clipLines, clipChars, ms);
+        m_statusLeft = buf;
+        InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+        return;
+    }
+
+    size_t curChars = 0, curLines = 0;
+    countCharsAndLines(cur, curChars, curLines);
+    if (clipIsLarge || (cur.size() + clip.size() > kLargeDocCharThreshold) || (curLines + clipLines > kLargeDocLineThreshold)) {
+        auto richToRaw = [&](DWORD rIdx) {
+            size_t raw = 0, seen = 0;
+            while (raw < cur.size() && seen < rIdx) {
+                if (cur[raw] != L'\r') seen++;
+                raw++;
+            }
+            return raw;
+        };
+        size_t rawA = richToRaw(selStart);
+        size_t rawB = richToRaw(selEnd);
+        std::wstring merged;
+        merged.reserve(rawA + clip.size() + (cur.size() - rawB));
+        merged.append(cur.data(), rawA);
+        merged.append(clip);
+        merged.append(cur.data() + rawB, cur.size() - rawB);
+        pushUndoSnapshot(std::move(cur));
+        setEditorText(std::move(merged));
+        long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        wchar_t buf[160];
+        wsprintfW(buf, L"已粘贴并切换大文件极速模式（%I64d ms）", ms);
+        m_statusLeft = buf;
+        InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+        return;
+    }
+
+    pushUndoSnapshot(std::move(cur));
+    SendMessageW(m_editor, EM_REPLACESEL, FALSE, (LPARAM)clip.c_str());
 }
 
 void MainWindow::onOpenFile() {
@@ -1170,7 +1451,8 @@ void MainWindow::onSaveFile() {
     if (!GetSaveFileNameW(&ofn)) return;
 
     tp::Encoding enc = selectedEncoding();
-    std::string bytes = tp::encodeText(getEditorText(), enc);
+    std::wstring scratch;
+    std::string bytes = tp::encodeText(getFullTextRef(scratch), enc);
     if (!tp::writeFileBytes(buf, bytes)) {
         MessageBoxW(m_hwnd, L"保存文件失败！", L"错误", MB_OK | MB_ICONERROR);
         return;
@@ -1191,7 +1473,8 @@ void MainWindow::onEncodingChanged() {
     tp::Encoding enc = selectedEncoding();
     m_currentEncoding = enc;
     if (!m_rawFileBytes.empty()) {
-        pushUndoSnapshot();
+        if (m_largeMode) pushUndoSnapshot(std::move(m_largeDoc));
+        else pushUndoSnapshot();
         setEditorText(tp::decodeBytes(m_rawFileBytes, enc));
         m_statusLeft = L"已按 " + tp::encodingName(enc) + L" 重新解码";
     } else {
@@ -1205,7 +1488,7 @@ void MainWindow::onUndo() {
     if (m_undoStack.empty()) return;
     std::wstring prev = std::move(m_undoStack.back());
     m_undoStack.pop_back();
-    setEditorText(prev);
+    setEditorText(std::move(prev));
     EnableWindow(m_btnUndo, m_undoStack.empty() ? FALSE : TRUE);
     InvalidateRect(m_btnUndo, nullptr, FALSE);
     m_statusLeft = L"已撤销上一步操作";
@@ -1213,7 +1496,8 @@ void MainWindow::onUndo() {
 }
 
 void MainWindow::onShowStats() {
-    std::wstring text = getEditorText();
+    std::wstring scratch;
+    const std::wstring &text = getFullTextRef(scratch);
     if (text.empty()) {
         MessageBoxW(m_hwnd, L"当前编辑器为空。", L"内容统计分析", MB_OK | MB_ICONINFORMATION);
         return;
@@ -1375,7 +1659,7 @@ void MainWindow::onImportCsr() {
     m_dict = std::move(loaded);
     updateDictInfo();
     wchar_t msg[256];
-    wsprintfW(msg, L"已载入自定义词库：%s（共 %Iu 条规则）", m_dict.name.c_str(), m_dict.t2sRules.size());
+    wsprintfW(msg, L"已载入扩展词库：%s（%Iu 条规则，已叠加至内置词库）", m_dict.name.c_str(), m_dict.t2sRules.size());
     m_statusLeft = msg;
     InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
 }
@@ -1383,21 +1667,100 @@ void MainWindow::onImportCsr() {
 void MainWindow::onFindNext() {
     std::wstring needle = getControlText(m_txtFind);
     if (needle.empty()) return;
-    DWORD selStart = 0, selEnd = 0;
-    SendMessageW(m_editor, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
 
+    bool isRegex = (SendMessageW(m_chkRegex, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    bool ignoreCase = (SendMessageW(m_chkIgnoreCase, BM_GETCHECK, 0, 0) == BST_CHECKED);
     size_t matchPos = 0, matchLen = 0;
     std::wstring err;
-    bool found = tp::findNextMatch(getEditorText(), needle, selEnd,
-                                   SendMessageW(m_chkRegex, BM_GETCHECK, 0, 0) == BST_CHECKED,
-                                   SendMessageW(m_chkIgnoreCase, BM_GETCHECK, 0, 0) == BST_CHECKED,
-                                   matchPos, matchLen, err);
+
+    if (m_largeMode) {
+        bool found = tp::findNextMatch(m_largeDoc, needle, m_largeFindCursor, isRegex, ignoreCase, matchPos, matchLen, err);
+        if (!err.empty()) {
+            MessageBoxW(m_hwnd, err.c_str(), L"正则语法错误", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        if (!found) {
+            m_statusLeft = L"未找到匹配内容";
+            InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+            return;
+        }
+        m_largeFindCursor = matchPos + std::max((size_t)1, matchLen);
+
+        // Compute 1-based line number & show a fast context slice around the match
+        size_t lineNo = 1;
+        for (size_t i = 0; i < matchPos; ++i) {
+            if (m_largeDoc[i] == L'\n') lineNo++;
+        }
+        size_t sliceStart = matchPos;
+        size_t backLines = 0;
+        size_t backMin = (matchPos > 16000) ? (matchPos - 16000) : 0;
+        while (sliceStart > backMin && backLines < 40) {
+            sliceStart--;
+            if (m_largeDoc[sliceStart] == L'\n') {
+                backLines++;
+                if (backLines >= 40) { sliceStart++; break; }
+            }
+        }
+        size_t sliceEnd = matchPos + matchLen;
+        size_t fwdLines = 0;
+        size_t fwdMax = std::min(m_largeDoc.size(), sliceEnd + 40000);
+        while (sliceEnd < fwdMax && fwdLines < 120) {
+            if (m_largeDoc[sliceEnd] == L'\n') fwdLines++;
+            sliceEnd++;
+        }
+
+        wchar_t hdr[256];
+        wsprintfW(hdr, L"[大文件搜索定位 · 第 %Iu 行附近预览]\r\n════════════════════════════════════════\r\n", lineNo);
+        std::wstring preview = hdr;
+        size_t prefixLen = preview.size();
+        preview.append(m_largeDoc.data() + sliceStart, sliceEnd - sliceStart);
+        setRichEditTextRaw(preview);
+
+        // RichEdit counts CRLF as 1 character for EM_SETSEL
+        auto richOffset = [&](size_t rawIdx) {
+            size_t cnt = 0;
+            for (size_t i = 0; i < rawIdx && i < preview.size(); ++i) {
+                if (preview[i] != L'\r') cnt++;
+            }
+            return cnt;
+        };
+        size_t selA = richOffset(prefixLen + (matchPos - sliceStart));
+        size_t selB = richOffset(prefixLen + (matchPos - sliceStart) + matchLen);
+        SendMessageW(m_editor, EM_SETSEL, (WPARAM)selA, (LPARAM)selB);
+        SendMessageW(m_editor, EM_SCROLLCARET, 0, 0);
+        SetFocus(m_editor);
+
+        wchar_t st[128];
+        wsprintfW(st, L"已定位至第 %Iu 行（按“查找下一个”继续）", lineNo);
+        m_statusLeft = st;
+        InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+        return;
+    }
+
+    DWORD selStart = 0, selEnd = 0;
+    SendMessageW(m_editor, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+    std::wstring edText = readEditorControlText();
+    // Convert RichEdit selEnd (CRLF=1) back to raw wstring offset
+    size_t rawStart = 0;
+    size_t richIdx = 0;
+    while (rawStart < edText.size() && richIdx < selEnd) {
+        if (edText[rawStart] != L'\r') richIdx++;
+        rawStart++;
+    }
+    bool found = tp::findNextMatch(edText, needle, rawStart, isRegex, ignoreCase, matchPos, matchLen, err);
     if (!err.empty()) {
         MessageBoxW(m_hwnd, err.c_str(), L"正则语法错误", MB_OK | MB_ICONWARNING);
         return;
     }
     if (found) {
-        SendMessageW(m_editor, EM_SETSEL, (WPARAM)matchPos, (LPARAM)(matchPos + matchLen));
+        auto toRich = [&](size_t rawIdx) {
+            size_t cnt = 0;
+            for (size_t i = 0; i < rawIdx && i < edText.size(); ++i) {
+                if (edText[i] != L'\r') cnt++;
+            }
+            return cnt;
+        };
+        SendMessageW(m_editor, EM_SETSEL, (WPARAM)toRich(matchPos), (LPARAM)toRich(matchPos + matchLen));
         SendMessageW(m_editor, EM_SCROLLCARET, 0, 0);
         SetFocus(m_editor);
     } else {
@@ -1415,8 +1778,9 @@ void MainWindow::onReplaceAll() {
     }
     int repCount = 0;
     std::wstring err;
-    std::wstring before = getEditorText();
-    std::wstring after = tp::replaceAllText(before, needle, getControlText(m_txtReplace),
+    std::wstring scratch;
+    const std::wstring &beforeRef = getFullTextRef(scratch);
+    std::wstring after = tp::replaceAllText(beforeRef, needle, getControlText(m_txtReplace),
                                             SendMessageW(m_chkRegex, BM_GETCHECK, 0, 0) == BST_CHECKED,
                                             SendMessageW(m_chkIgnoreCase, BM_GETCHECK, 0, 0) == BST_CHECKED,
                                             repCount, err);
@@ -1429,8 +1793,9 @@ void MainWindow::onReplaceAll() {
         InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
         return;
     }
-    pushUndoSnapshot();
-    setEditorText(after);
+    if (m_largeMode) pushUndoSnapshot(std::move(m_largeDoc));
+    else pushUndoSnapshot(std::move(scratch));
+    setEditorText(std::move(after));
     wchar_t msg[128];
     wsprintfW(msg, L"替换完成，共替换 %d 处", repCount);
     m_statusLeft = msg;
@@ -1445,8 +1810,9 @@ void MainWindow::onFilterLines(bool keepMatching) {
         return;
     }
     std::wstring err;
-    std::wstring before = getEditorText();
-    std::wstring after = tp::filterLines(before, pat,
+    std::wstring scratch;
+    const std::wstring &beforeRef = getFullTextRef(scratch);
+    std::wstring after = tp::filterLines(beforeRef, pat,
                                          SendMessageW(m_chkRegex, BM_GETCHECK, 0, 0) == BST_CHECKED,
                                          SendMessageW(m_chkIgnoreCase, BM_GETCHECK, 0, 0) == BST_CHECKED,
                                          keepMatching, err);
@@ -1454,13 +1820,14 @@ void MainWindow::onFilterLines(bool keepMatching) {
         MessageBoxW(m_hwnd, err.c_str(), L"正则语法错误", MB_OK | MB_ICONWARNING);
         return;
     }
-    if (after == before) {
+    if (after == beforeRef) {
         m_statusLeft = L"筛选行：内容无变化";
         InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
         return;
     }
-    pushUndoSnapshot();
-    setEditorText(after);
+    if (m_largeMode) pushUndoSnapshot(std::move(m_largeDoc));
+    else pushUndoSnapshot(std::move(scratch));
+    setEditorText(std::move(after));
     m_statusLeft = keepMatching ? L"已保留匹配行" : L"已删除匹配行";
     InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
 }

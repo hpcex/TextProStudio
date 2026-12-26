@@ -13,6 +13,10 @@ add_executable(TextProStudio WIN32
     res/app.rc
 )
 
+set_property(SOURCE res/app.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/res/chinese_dict.bin"
+)
+
 target_compile_definitions(TextProStudio PRIVATE UNICODE _UNICODE)
 
 target_link_libraries(TextProStudio PRIVATE

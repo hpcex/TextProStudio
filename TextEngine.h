@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <utility>
@@ -31,12 +32,20 @@ struct TextStats {
     std::vector<std::pair<wchar_t, size_t>> topHanzi;
 };
 
+struct BuiltinDictStats {
+    int t2sChars = 0;
+    int s2tChars = 0;
+    int t2sPhrases = 0;
+    int s2tPhrases = 0;
+};
+
 struct CsrDictionary {
     std::wstring name;
     std::vector<std::pair<std::wstring, std::wstring>> t2sRules;
     std::vector<std::pair<std::wstring, std::wstring>> s2tRules;
     int phraseCount = 0;
     int charCount = 0;
+    uint64_t revision = 0;
 };
 
 std::wstring encodingName(Encoding enc);
@@ -46,11 +55,13 @@ std::string encodeText(const std::wstring &text, Encoding enc);
 bool readFileBytes(const std::wstring &path, std::string &outBytes);
 bool writeFileBytes(const std::wstring &path, const std::string &bytes);
 
-// Traditional <-> Simplified
-CsrDictionary createBuiltinDictionary();
+// Traditional <-> Simplified (unified full-coverage OpenCC + Unicode + Variant engine)
+BuiltinDictStats getBuiltinDictStats();
+bool initBuiltinDictFromBuffer(const void *data, size_t size);
+CsrDictionary createEmptyCustomDictionary();
 bool loadCsrFile(const std::wstring &filePath, CsrDictionary &outDict, std::wstring &errMsg);
-std::wstring convertTradToSimp(const std::wstring &text, bool enhanced, bool convertQuotes, const CsrDictionary &dict);
-std::wstring convertSimpToTrad(const std::wstring &text, bool enhanced, bool convertQuotes, const CsrDictionary &dict);
+std::wstring convertTradToSimp(const std::wstring &text, bool convertQuotes, const CsrDictionary &customDict);
+std::wstring convertSimpToTrad(const std::wstring &text, bool convertQuotes, const CsrDictionary &customDict);
 
 // Smart reflow & cleanup
 std::wstring smartParagraphReflow(const std::wstring &text);

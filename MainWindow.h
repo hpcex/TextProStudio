@@ -31,21 +31,27 @@ private:
     void drawOwnerButton(const DRAWITEMSTRUCT *dis);
 
     HWND addButton(int id, const wchar_t *text, bool primary = false);
+    std::wstring readEditorControlText() const;
     std::wstring getEditorText() const;
+    const std::wstring &getFullTextRef(std::wstring &scratch) const;
+    void setRichEditTextRaw(const std::wstring &text);
+    std::wstring buildLargePreview(const std::wstring &fullText, size_t totalChars, size_t totalLines) const;
     void setEditorText(const std::wstring &text);
+    void setEditorText(std::wstring &&text);
     std::wstring getControlText(HWND h) const;
 
     void openFilePath(const std::wstring &path);
     void pushUndoSnapshot();
     void pushUndoSnapshot(std::wstring &&snapshot);
     void applyTransform(const std::wstring &actionName, const std::function<std::wstring(const std::wstring &)> &fn);
-    void updateStatusBar(const std::wstring *cachedText = nullptr);
+    void updateStatusBar(const std::wstring *cachedText = nullptr, size_t *knownChars = nullptr, size_t *knownLines = nullptr);
     void updateDictInfo();
     void updateMatchCount(const std::wstring *cachedText = nullptr);
     tp::Encoding selectedEncoding() const;
 
     // Command handlers
     void onCommand(int id, int notifyCode, HWND ctrl);
+    void onEditorPaste();
     void onOpenFile();
     void onSaveFile();
     void onEncodingChanged();
@@ -104,14 +110,14 @@ private:
 
     // Tab 0 controls
     std::vector<HWND> m_tab0Controls;
-    HWND m_btnT2SEnh = nullptr, m_btnS2TEnh = nullptr, m_btnImportCsr = nullptr;
+    HWND m_btnT2S = nullptr, m_btnS2T = nullptr, m_btnImportCsr = nullptr;
     HWND m_chkQuotes = nullptr, m_lblDict = nullptr;
     HWND m_btnReflow = nullptr;
     HWND m_btnDelEmpty = nullptr, m_btnMergeEmpty = nullptr, m_btnTrimBoth = nullptr;
     HWND m_btnTrimStart = nullptr, m_btnTrimEnd = nullptr;
     HWND m_btnStripHtml = nullptr, m_btnToLf = nullptr, m_btnToCrlf = nullptr;
-    HWND m_btnT2SBase = nullptr, m_btnS2TBase = nullptr, m_btnFullToHalf = nullptr;
-    HWND m_btnHalfToFull = nullptr, m_btnEn2Cn = nullptr, m_btnCn2En = nullptr;
+    HWND m_btnFullToHalf = nullptr, m_btnHalfToFull = nullptr;
+    HWND m_btnEn2Cn = nullptr, m_btnCn2En = nullptr;
     HWND m_btnUpper = nullptr, m_btnLower = nullptr;
     HWND m_btnDedup = nullptr, m_btnSortAsc = nullptr, m_btnSortDesc = nullptr;
     HWND m_btnSortLen = nullptr, m_btnReverse = nullptr;
@@ -134,4 +140,11 @@ private:
     std::wstring m_statusLeft = L"就绪";
     std::wstring m_statusRight = L"0 字 | 0 行 | UTF-8";
     bool m_updatingEditor = false;
+
+    // Large-file fast mode (full text stays in RAM; RichEdit shows fast preview)
+    bool m_largeMode = false;
+    std::wstring m_largeDoc;
+    size_t m_largeChars = 0;
+    size_t m_largeLines = 0;
+    size_t m_largeFindCursor = 0;
 };
