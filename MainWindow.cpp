@@ -18,7 +18,7 @@ namespace {
 enum ControlId {
     IDC_BTN_OPEN = 1001,
     IDC_BTN_SAVE,
-    IDC_CMB_ENCODING,
+    IDC_BTN_ENCODING,
     IDC_BTN_UNDO,
     IDC_BTN_STATS,
     IDC_BTN_TOOLS,
@@ -66,7 +66,8 @@ enum ControlId {
     IDC_BTN_DEL_LINES,
 
     IDM_MERGE_FILES = 2001,
-    IDM_SPLIT_FILE = 2002
+    IDM_SPLIT_FILE = 2002,
+    IDM_ENC_BASE = 2100
 };
 
 void addRoundRectPath(GraphicsPath &path, REAL x, REAL y, REAL w, REAL h, REAL r) {
@@ -327,16 +328,10 @@ HWND MainWindow::addButton(int id, const wchar_t *text, bool primary) {
 void MainWindow::createControls() {
     initFonts();
 
-    // Header buttons
+    // Header buttons (uniform height & owner-drawn rounded style)
     m_btnOpen = addButton(IDC_BTN_OPEN, L"打开文件");
     m_btnSave = addButton(IDC_BTN_SAVE, L"另存导出", true);
-    m_cmbEncoding = CreateWindowExW(0, L"COMBOBOX", nullptr,
-                                    WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-                                    0, 0, 120, 260, m_hwnd, reinterpret_cast<HMENU>((INT_PTR)IDC_CMB_ENCODING), m_hInst, nullptr);
-    SendMessageW(m_cmbEncoding, WM_SETFONT, (WPARAM)m_fontUi, TRUE);
-    const wchar_t *encs[] = { L"UTF-8", L"UTF-8 BOM", L"ANSI (GBK)", L"GB18030", L"Big5", L"UTF-16 LE", L"UTF-16 BE" };
-    for (const wchar_t *e : encs) SendMessageW(m_cmbEncoding, CB_ADDSTRING, 0, (LPARAM)e);
-    SendMessageW(m_cmbEncoding, CB_SETCURSEL, 0, 0);
+    m_btnEncoding = addButton(IDC_BTN_ENCODING, L"编码: UTF-8 ▾");
 
     m_btnUndo = addButton(IDC_BTN_UNDO, L"↺ 撤销");
     EnableWindow(m_btnUndo, FALSE);
@@ -468,9 +463,10 @@ void MainWindow::layoutControls() {
     m_rcHeader = { 0, 0, W, hdrH };
     m_rcStatus = { 0, H - stH, W, H };
 
-    // Header controls (right-aligned)
+    // Header controls (right-aligned, vertically centered below 3px accent strip)
+    int accentH = s(3);
     int btnH = s(34);
-    int hy = (hdrH - btnH) / 2;
+    int hy = accentH + (hdrH - accentH - btnH) / 2;
     int rx = W - pad;
 
     auto placeRight = [&](HWND h, int w) {
@@ -481,9 +477,7 @@ void MainWindow::layoutControls() {
     placeRight(m_btnTools, s(106));
     placeRight(m_btnStats, s(64));
     placeRight(m_btnUndo, s(78));
-    rx -= s(124);
-    MoveWindow(m_cmbEncoding, rx, hy + s(2), s(124), s(260), TRUE);
-    rx -= s(44); // space for "编码" label painted in WM_PAINT
+    placeRight(m_btnEncoding, s(148));
     placeRight(m_btnSave, s(92));
     placeRight(m_btnOpen, s(86));
 
@@ -493,13 +487,13 @@ void MainWindow::layoutControls() {
     int leftW = W - pad * 2 - gap - sideW;
     if (leftW < s(240)) leftW = s(240);
 
-    int qBtnH = s(32);
+    int topRowH = s(34);
     int lx = pad;
-    MoveWindow(m_btnPaste, lx, bodyTop, s(86), qBtnH, TRUE); lx += s(94);
-    MoveWindow(m_btnCopyAll, lx, bodyTop, s(86), qBtnH, TRUE); lx += s(94);
-    MoveWindow(m_btnClear, lx, bodyTop, s(86), qBtnH, TRUE);
+    MoveWindow(m_btnPaste, lx, bodyTop, s(86), topRowH, TRUE); lx += s(94);
+    MoveWindow(m_btnCopyAll, lx, bodyTop, s(86), topRowH, TRUE); lx += s(94);
+    MoveWindow(m_btnClear, lx, bodyTop, s(86), topRowH, TRUE);
 
-    int edCardTop = bodyTop + qBtnH + s(10);
+    int edCardTop = bodyTop + topRowH + s(10);
     m_rcEditorCard = { pad, edCardTop, pad + leftW, bodyBot };
     int edPad = s(10);
     MoveWindow(m_editor, m_rcEditorCard.left + edPad, m_rcEditorCard.top + edPad,
@@ -508,11 +502,10 @@ void MainWindow::layoutControls() {
 
     // Right sidebar
     int sideX = pad + leftW + gap;
-    int tabH = s(34);
-    MoveWindow(m_btnTabConvert, sideX, bodyTop, s(112), tabH, TRUE);
-    MoveWindow(m_btnTabFind, sideX + s(118), bodyTop, s(112), tabH, TRUE);
+    MoveWindow(m_btnTabConvert, sideX, bodyTop, s(112), topRowH, TRUE);
+    MoveWindow(m_btnTabFind, sideX + s(118), bodyTop, s(112), topRowH, TRUE);
 
-    m_rcSidePane = { sideX, bodyTop + tabH + s(8), sideX + sideW, bodyBot };
+    m_rcSidePane = { sideX, edCardTop, sideX + sideW, bodyBot };
 
     int cx = m_rcSidePane.left + s(10);
     int cw = (m_rcSidePane.right - m_rcSidePane.left) - s(20);
@@ -675,23 +668,20 @@ void MainWindow::onPaint(HDC hdc) {
     // Draw crisp ClearType text labels via GDI
     SetBkMode(memDc, TRANSPARENT);
 
-    // Header filename (left)
+    // Header filename (left, aligned with editor card left edge and vertically centered with header buttons)
     HGDIOBJ oldF = SelectObject(memDc, m_fontUiBold);
     SetTextColor(memDc, RGB(15, 23, 42));
-    RECT rcFn = { s(18), 0, s(420), m_rcHeader.bottom };
+    RECT rcOpen{};
+    GetWindowRect(m_btnOpen, &rcOpen);
+    MapWindowPoints(nullptr, m_hwnd, reinterpret_cast<LPPOINT>(&rcOpen), 2);
+    int fnRight = std::max(s(160), (int)rcOpen.left - s(12));
+    RECT rcFn = { s(14), s(3), fnRight, m_rcHeader.bottom };
     DrawTextW(memDc, m_displayFileName.c_str(), -1, &rcFn, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    // Header "编码" label right before combobox
-    RECT rcCmb{};
-    GetWindowRect(m_cmbEncoding, &rcCmb);
-    MapWindowPoints(nullptr, m_hwnd, reinterpret_cast<LPPOINT>(&rcCmb), 2);
+    // Drag-drop hint above editor (right aligned, vertically centered with top row buttons)
     SelectObject(memDc, m_fontSmall);
     SetTextColor(memDc, RGB(100, 116, 139));
-    RECT rcEncLbl = { rcCmb.left - s(40), 0, rcCmb.left - s(6), m_rcHeader.bottom };
-    DrawTextW(memDc, L"编码", -1, &rcEncLbl, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-    // Drag-drop hint above editor (right aligned)
-    RECT rcHint = { m_rcEditorCard.left + s(285), m_rcHeader.bottom + s(12), m_rcEditorCard.right - s(4), m_rcEditorCard.top - s(8) };
+    RECT rcHint = { m_rcEditorCard.left + s(285), m_rcHeader.bottom + s(12), m_rcEditorCard.right - s(2), m_rcHeader.bottom + s(12) + s(34) };
     DrawTextW(memDc, L"支持直接拖入 TXT / HTML / CSV / MD 文件", -1, &rcHint, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
     // Blue box hint label
@@ -707,15 +697,15 @@ void MainWindow::onPaint(HDC hdc) {
         DrawTextW(memDc, L"按上方查找条件筛选行", -1, &rcFilterLbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
 
-    // Status bar text (generous left/right padding!)
+    // Status bar text (aligned with left/right card edges)
     SelectObject(memDc, m_fontSmall);
     SetTextColor(memDc, RGB(71, 85, 105));
-    RECT rcStL = { s(16), m_rcStatus.top, W / 2, m_rcStatus.bottom };
+    RECT rcStL = { s(14), m_rcStatus.top, W / 2, m_rcStatus.bottom };
     DrawTextW(memDc, m_statusLeft.c_str(), -1, &rcStL, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     SelectObject(memDc, m_fontSmallBold);
     SetTextColor(memDc, RGB(15, 23, 42));
-    RECT rcStR = { W / 2, m_rcStatus.top, W - s(20), m_rcStatus.bottom };
+    RECT rcStR = { W / 2, m_rcStatus.top, W - s(14), m_rcStatus.bottom };
     DrawTextW(memDc, m_statusRight.c_str(), -1, &rcStR, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(memDc, oldF);
@@ -813,6 +803,8 @@ void MainWindow::drawOwnerButton(const DRAWITEMSTRUCT *dis) {
         setWhiteKey(Color(255, 236, 253, 245), Color(255, 209, 250, 229), Color(255, 52, 211, 153));
     } else if (id == IDC_BTN_OPEN || id == IDC_BTN_COPY_ALL) {
         setWhiteKey(Color(255, 239, 246, 255), Color(255, 219, 234, 254), Color(255, 96, 165, 250));
+    } else if (id == IDC_BTN_ENCODING) {
+        setWhiteKey(Color(255, 241, 245, 249), Color(255, 226, 232, 240), Color(255, 148, 163, 184));
     } else if (id == IDC_BTN_UNDO) {
         setWhiteKey(Color(255, 255, 251, 235), Color(255, 254, 243, 199), Color(255, 251, 191, 36));
     } else if (id == IDC_BTN_STATS || id == IDC_BTN_TOOLS) {
@@ -1087,13 +1079,14 @@ std::wstring MainWindow::getControlText(HWND h) const {
 }
 
 tp::Encoding MainWindow::selectedEncoding() const {
-    int sel = (int)SendMessageW(m_cmbEncoding, CB_GETCURSEL, 0, 0);
-    static const tp::Encoding map[] = {
-        tp::Encoding::Utf8, tp::Encoding::Utf8Bom, tp::Encoding::Gbk,
-        tp::Encoding::Gb18030, tp::Encoding::Big5, tp::Encoding::Utf16Le, tp::Encoding::Utf16Be
-    };
-    if (sel >= 0 && sel < (int)_countof(map)) return map[sel];
-    return tp::Encoding::Utf8;
+    return m_currentEncoding;
+}
+
+void MainWindow::updateEncodingButtonText() {
+    if (!m_btnEncoding) return;
+    std::wstring label = L"编码: " + tp::encodingName(m_currentEncoding) + L" ▾";
+    SetWindowTextW(m_btnEncoding, label.c_str());
+    InvalidateRect(m_btnEncoding, nullptr, FALSE);
 }
 
 void MainWindow::pushUndoSnapshot() {
@@ -1225,19 +1218,7 @@ void MainWindow::openFilePath(const std::wstring &path) {
     m_currentEncoding = detected;
     size_t slash = path.find_last_of(L"\\/");
     m_displayFileName = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
-
-    int idx = 0;
-    switch (detected) {
-    case tp::Encoding::Utf8: idx = 0; break;
-    case tp::Encoding::Utf8Bom: idx = 1; break;
-    case tp::Encoding::Gbk: idx = 2; break;
-    case tp::Encoding::Gb18030: idx = 3; break;
-    case tp::Encoding::Big5: idx = 4; break;
-    case tp::Encoding::Utf16Le: idx = 5; break;
-    case tp::Encoding::Utf16Be: idx = 6; break;
-    default: idx = 0; break;
-    }
-    SendMessageW(m_cmbEncoding, CB_SETCURSEL, idx, 0);
+    updateEncodingButtonText();
 
     m_undoStack.clear();
     EnableWindow(m_btnUndo, FALSE);
@@ -1262,8 +1243,12 @@ void MainWindow::onCommand(int id, int notifyCode, HWND) {
         updateMatchCount();
         return;
     }
-    if (id == IDC_CMB_ENCODING && notifyCode == CBN_SELCHANGE) {
-        onEncodingChanged();
+    if (id >= IDM_ENC_BASE && id < IDM_ENC_BASE + 7) {
+        static const tp::Encoding map[] = {
+            tp::Encoding::Utf8, tp::Encoding::Utf8Bom, tp::Encoding::Gbk,
+            tp::Encoding::Gb18030, tp::Encoding::Big5, tp::Encoding::Utf16Le, tp::Encoding::Utf16Be
+        };
+        onSelectEncoding(map[id - IDM_ENC_BASE]);
         return;
     }
 
@@ -1272,6 +1257,7 @@ void MainWindow::onCommand(int id, int notifyCode, HWND) {
     switch (id) {
     case IDC_BTN_OPEN: onOpenFile(); break;
     case IDC_BTN_SAVE: onSaveFile(); break;
+    case IDC_BTN_ENCODING: onShowEncodingMenu(); break;
     case IDC_BTN_UNDO: onUndo(); break;
     case IDC_BTN_STATS: onShowStats(); break;
     case IDC_BTN_TOOLS: onShowToolsMenu(); break;
@@ -1469,9 +1455,25 @@ void MainWindow::onSaveFile() {
     InvalidateRect(m_hwnd, &m_rcHeader, FALSE);
 }
 
-void MainWindow::onEncodingChanged() {
-    tp::Encoding enc = selectedEncoding();
+void MainWindow::onShowEncodingMenu() {
+    static const tp::Encoding encs[] = {
+        tp::Encoding::Utf8, tp::Encoding::Utf8Bom, tp::Encoding::Gbk,
+        tp::Encoding::Gb18030, tp::Encoding::Big5, tp::Encoding::Utf16Le, tp::Encoding::Utf16Be
+    };
+    HMENU hMenu = CreatePopupMenu();
+    for (int i = 0; i < (int)_countof(encs); ++i) {
+        UINT flags = MF_STRING | (encs[i] == m_currentEncoding ? MF_CHECKED : MF_UNCHECKED);
+        AppendMenuW(hMenu, flags, (UINT_PTR)(IDM_ENC_BASE + i), tp::encodingName(encs[i]).c_str());
+    }
+    RECT rc{};
+    GetWindowRect(m_btnEncoding, &rc);
+    TrackPopupMenu(hMenu, TPM_LEFTALIGN | TPM_TOPALIGN, rc.left, rc.bottom + 2, 0, m_hwnd, nullptr);
+    DestroyMenu(hMenu);
+}
+
+void MainWindow::onSelectEncoding(tp::Encoding enc) {
     m_currentEncoding = enc;
+    updateEncodingButtonText();
     if (!m_rawFileBytes.empty()) {
         if (m_largeMode) pushUndoSnapshot(std::move(m_largeDoc));
         else pushUndoSnapshot();

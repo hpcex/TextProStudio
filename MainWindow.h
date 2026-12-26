@@ -54,7 +54,9 @@ private:
     void onEditorPaste();
     void onOpenFile();
     void onSaveFile();
-    void onEncodingChanged();
+    void onShowEncodingMenu();
+    void onSelectEncoding(tp::Encoding enc);
+    void updateEncodingButtonText();
     void onUndo();
     void onShowStats();
     void onShowToolsMenu();
@@ -101,7 +103,7 @@ private:
     RECT m_rcFrCard2{};
 
     // Controls
-    HWND m_btnOpen = nullptr, m_btnSave = nullptr, m_cmbEncoding = nullptr;
+    HWND m_btnOpen = nullptr, m_btnSave = nullptr, m_btnEncoding = nullptr;
     HWND m_btnUndo = nullptr, m_btnStats = nullptr, m_btnTools = nullptr;
     HWND m_btnPaste = nullptr, m_btnCopyAll = nullptr, m_btnClear = nullptr;
     HWND m_editor = nullptr;
