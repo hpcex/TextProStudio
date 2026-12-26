@@ -35,7 +35,7 @@ private:
     std::wstring getEditorText() const;
     const std::wstring &getFullTextRef(std::wstring &scratch) const;
     void setRichEditTextRaw(const std::wstring &text);
-    std::wstring buildLargePreview(const std::wstring &fullText, size_t totalChars, size_t totalLines) const;
+    std::wstring buildLargePreview(const std::wstring &fullText) const;
     void setEditorText(const std::wstring &text);
     void setEditorText(std::wstring &&text);
     std::wstring getControlText(HWND h) const;

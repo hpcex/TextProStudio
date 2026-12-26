@@ -678,11 +678,14 @@ void MainWindow::onPaint(HDC hdc) {
     RECT rcFn = { s(14), s(3), fnRight, m_rcHeader.bottom };
     DrawTextW(memDc, m_displayFileName.c_str(), -1, &rcFn, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    // Drag-drop hint above editor (right aligned, vertically centered with top row buttons)
-    SelectObject(memDc, m_fontSmall);
-    SetTextColor(memDc, RGB(100, 116, 139));
+    // Hint above editor (right aligned, vertically centered with top row buttons)
+    SelectObject(memDc, m_largeMode ? m_fontSmallBold : m_fontSmall);
+    SetTextColor(memDc, m_largeMode ? RGB(15, 118, 110) : RGB(100, 116, 139));
     RECT rcHint = { m_rcEditorCard.left + s(285), m_rcHeader.bottom + s(12), m_rcEditorCard.right - s(2), m_rcHeader.bottom + s(12) + s(34) };
-    DrawTextW(memDc, L"支持直接拖入 TXT / HTML / CSV / MD 文件", -1, &rcHint, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    const wchar_t *hintText = m_largeMode
+        ? L"大文件极速模式：预览前 2000 行，所有处理与导出均作用于全量文本"
+        : L"支持直接拖入 TXT / HTML / CSV / MD 文件";
+    DrawTextW(memDc, hintText, -1, &rcHint, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     // Blue box hint label
     if (m_activeTab == 0) {
@@ -931,10 +934,8 @@ LRESULT MainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
 namespace {
 constexpr size_t kLargeDocCharThreshold = 400000;
 constexpr size_t kLargeDocLineThreshold = 8000;
-constexpr size_t kPreviewHeadLines = 800;
-constexpr size_t kPreviewTailLines = 200;
-constexpr size_t kPreviewHeadMaxChars = 120000;
-constexpr size_t kPreviewTailMaxChars = 40000;
+constexpr size_t kPreviewLines = 2000;
+constexpr size_t kPreviewMaxChars = 200000;
 
 void countCharsAndLines(const std::wstring &t, size_t &outChars, size_t &outLines) {
     size_t chars = 0;
@@ -989,49 +990,16 @@ void MainWindow::setRichEditTextRaw(const std::wstring &text) {
     m_updatingEditor = false;
 }
 
-std::wstring MainWindow::buildLargePreview(const std::wstring &fullText, size_t totalChars, size_t totalLines) const {
+std::wstring MainWindow::buildLargePreview(const std::wstring &fullText) const {
     const size_t n = fullText.size();
-    // Head slice: up to kPreviewHeadLines lines or kPreviewHeadMaxChars
     size_t headEnd = 0;
     size_t headLines = 0;
-    while (headEnd < n && headLines < kPreviewHeadLines && headEnd < kPreviewHeadMaxChars) {
+    while (headEnd < n && headLines < kPreviewLines && headEnd < kPreviewMaxChars) {
         if (fullText[headEnd] == L'\n') headLines++;
         headEnd++;
     }
     while (headEnd > 0 && (fullText[headEnd - 1] == L'\r' || fullText[headEnd - 1] == L'\n')) headEnd--;
-
-    // Tail slice: up to kPreviewTailLines lines or kPreviewTailMaxChars (non-overlapping with head)
-    size_t tailStart = n;
-    size_t tailLines = 0;
-    size_t tailMin = std::max(headEnd, (n > kPreviewTailMaxChars) ? (n - kPreviewTailMaxChars) : 0);
-    while (tailStart > tailMin && tailLines < kPreviewTailLines) {
-        tailStart--;
-        if (fullText[tailStart] == L'\n' && tailStart + 1 < n) {
-            tailLines++;
-            if (tailLines >= kPreviewTailLines) {
-                tailStart++;
-                break;
-            }
-        }
-    }
-    while (tailStart < n && (fullText[tailStart] == L'\r' || fullText[tailStart] == L'\n')) tailStart++;
-
-    wchar_t banner[512];
-    wsprintfW(banner,
-              L"\r\n\r\n══════════════════════════════════════════════════════════════════\r\n"
-              L"  [大文件极速模式] 共 %Iu 行 · %Iu 字（当前预览首尾部分，全量数据常驻内存）\r\n"
-              L"  排序、去重、繁简转换、清理、查找替换、统计与另存导出均作用于【全量文本】\r\n"
-              L"══════════════════════════════════════════════════════════════════\r\n\r\n",
-              totalLines, totalChars);
-
-    std::wstring preview;
-    preview.reserve(headEnd + 300 + (n - tailStart));
-    preview.append(fullText.data(), headEnd);
-    preview.append(banner);
-    if (tailStart < n) {
-        preview.append(fullText.data() + tailStart, n - tailStart);
-    }
-    return preview;
+    return fullText.substr(0, headEnd);
 }
 
 void MainWindow::setEditorText(const std::wstring &text) {
@@ -1042,6 +1010,7 @@ void MainWindow::setEditorText(const std::wstring &text) {
 void MainWindow::setEditorText(std::wstring &&text) {
     size_t chars = 0, lines = 0;
     countCharsAndLines(text, chars, lines);
+    bool prevLarge = m_largeMode;
     bool wantLarge = (text.size() > kLargeDocCharThreshold || lines > kLargeDocLineThreshold);
 
     if (wantLarge) {
@@ -1050,7 +1019,7 @@ void MainWindow::setEditorText(std::wstring &&text) {
         m_largeChars = chars;
         m_largeLines = lines;
         m_largeFindCursor = 0;
-        std::wstring preview = buildLargePreview(m_largeDoc, chars, lines);
+        std::wstring preview = buildLargePreview(m_largeDoc);
         setRichEditTextRaw(preview);
         SendMessageW(m_editor, EM_SETREADONLY, TRUE, 0);
         updateStatusBar(&m_largeDoc, &chars, &lines);
@@ -1066,6 +1035,10 @@ void MainWindow::setEditorText(std::wstring &&text) {
         setRichEditTextRaw(text);
         updateStatusBar(&text, &chars, &lines);
         if (m_activeTab == 1) updateMatchCount(&text);
+    }
+    if (prevLarge != m_largeMode) {
+        RECT rcHintRow = { m_rcEditorCard.left, m_rcHeader.bottom, m_rcEditorCard.right, m_rcEditorCard.top };
+        InvalidateRect(m_hwnd, &rcHintRow, FALSE);
     }
 }
 
@@ -1711,11 +1684,7 @@ void MainWindow::onFindNext() {
             sliceEnd++;
         }
 
-        wchar_t hdr[256];
-        wsprintfW(hdr, L"[大文件搜索定位 · 第 %Iu 行附近预览]\r\n════════════════════════════════════════\r\n", lineNo);
-        std::wstring preview = hdr;
-        size_t prefixLen = preview.size();
-        preview.append(m_largeDoc.data() + sliceStart, sliceEnd - sliceStart);
+        std::wstring preview(m_largeDoc.data() + sliceStart, sliceEnd - sliceStart);
         setRichEditTextRaw(preview);
 
         // RichEdit counts CRLF as 1 character for EM_SETSEL
@@ -1726,8 +1695,8 @@ void MainWindow::onFindNext() {
             }
             return cnt;
         };
-        size_t selA = richOffset(prefixLen + (matchPos - sliceStart));
-        size_t selB = richOffset(prefixLen + (matchPos - sliceStart) + matchLen);
+        size_t selA = richOffset(matchPos - sliceStart);
+        size_t selB = richOffset((matchPos - sliceStart) + matchLen);
         SendMessageW(m_editor, EM_SETSEL, (WPARAM)selA, (LPARAM)selB);
         SendMessageW(m_editor, EM_SCROLLCARET, 0, 0);
         SetFocus(m_editor);
