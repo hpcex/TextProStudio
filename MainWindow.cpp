@@ -40,6 +40,7 @@ enum ControlId {
     IDC_BTN_TRIM_BOTH,
     IDC_BTN_TRIM_START,
     IDC_BTN_TRIM_END,
+    IDC_BTN_STRIP_CTRL,
     IDC_BTN_STRIP_HTML,
     IDC_BTN_TO_LF,
     IDC_BTN_TO_CRLF,
@@ -54,6 +55,7 @@ enum ControlId {
     IDC_BTN_SORT_DESC,
     IDC_BTN_SORT_LEN,
     IDC_BTN_REVERSE,
+    IDC_BTN_CLEAN_TABLE,
 
     IDC_TXT_FIND,
     IDC_TXT_REPLACE,
@@ -199,7 +201,7 @@ bool MainWindow::create(HINSTANCE hInst, int nCmdShow) {
     int posY = wa.top + (waH - initH) / 2;
 
     m_hwnd = CreateWindowExW(
-        0, wc.lpszClassName, L"TextPro Studio v1.06",
+        0, wc.lpszClassName, L"TextPro Studio v1.07",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         posX, posY, initW, initH,
         nullptr, nullptr, hInst, this);
@@ -385,6 +387,7 @@ void MainWindow::createControls() {
     m_btnTrimBoth = reg0(addButton(IDC_BTN_TRIM_BOTH, L"去首尾空格"));
     m_btnTrimStart = reg0(addButton(IDC_BTN_TRIM_START, L"去行首空格"));
     m_btnTrimEnd = reg0(addButton(IDC_BTN_TRIM_END, L"去行尾空格"));
+    m_btnStripCtrl = reg0(addButton(IDC_BTN_STRIP_CTRL, L"去控制字符"));
     m_btnStripHtml = reg0(addButton(IDC_BTN_STRIP_HTML, L"去HTML标签"));
     m_btnToLf = reg0(addButton(IDC_BTN_TO_LF, L"换行转 LF"));
     m_btnToCrlf = reg0(addButton(IDC_BTN_TO_CRLF, L"换行转 CRLF"));
@@ -401,6 +404,7 @@ void MainWindow::createControls() {
     m_btnSortDesc = reg0(addButton(IDC_BTN_SORT_DESC, L"降序排列"));
     m_btnSortLen = reg0(addButton(IDC_BTN_SORT_LEN, L"按行长排序"));
     m_btnReverse = reg0(addButton(IDC_BTN_REVERSE, L"行序倒置"));
+    m_btnCleanTable = reg0(addButton(IDC_BTN_CLEAN_TABLE, L"断行清理"));
 
     // === Tab 1: Find & Replace ===
     auto reg1 = [&](HWND h) { m_tab1Controls.push_back(h); ShowWindow(h, SW_HIDE); return h; };
@@ -555,7 +559,7 @@ void MainWindow::layoutControls() {
         int biy = by + s(26); // space for blue hint label
         placeRow3(bix, biy, biw, m_btnDelEmpty, m_btnMergeEmpty, m_btnTrimBoth);
         biy += bh + bgap;
-        placeRow3(bix, biy, biw, m_btnTrimStart, m_btnTrimEnd, nullptr);
+        placeRow3(bix, biy, biw, m_btnTrimStart, m_btnTrimEnd, m_btnStripCtrl);
         biy += bh + s(8);
         m_rcReflowBox = { bx, by, bx + bw, biy };
 
@@ -578,13 +582,13 @@ void MainWindow::layoutControls() {
         cy = iy + s(8);
     }
 
-    // === Card 4: Dedup & Sort ===
+    // === Card 4: Dedup, Sort & Table Cleanup ===
     {
         int ix = cx + cpad, iw = cw - cpad * 2;
         int iy = cy + cpad;
         placeRow3(ix, iy, iw, m_btnDedup, m_btnSortAsc, m_btnSortDesc);
         iy += bh + bgap;
-        placeRow3(ix, iy, iw, m_btnSortLen, m_btnReverse, nullptr);
+        placeRow3(ix, iy, iw, m_btnSortLen, m_btnReverse, m_btnCleanTable);
         iy += bh + cpad;
         m_rcCard4 = { cx, cy, cx + cw, iy };
     }
@@ -742,14 +746,14 @@ void MainWindow::drawOwnerButton(const DRAWITEMSTRUCT *dis) {
     } else if (id == IDC_BTN_REFLOW || id == IDC_BTN_STRIP_HTML || id == IDC_BTN_TO_LF || id == IDC_BTN_TO_CRLF) {
         parentBg = RGB(248, 250, 252);
     } else if (id == IDC_BTN_DEL_EMPTY || id == IDC_BTN_MERGE_EMPTY || id == IDC_BTN_TRIM_BOTH ||
-               id == IDC_BTN_TRIM_START || id == IDC_BTN_TRIM_END) {
+               id == IDC_BTN_TRIM_START || id == IDC_BTN_TRIM_END || id == IDC_BTN_STRIP_CTRL) {
         parentBg = RGB(239, 246, 255);
     } else if (id == IDC_BTN_FULL_TO_HALF || id == IDC_BTN_HALF_TO_FULL ||
                id == IDC_BTN_EN2CN || id == IDC_BTN_CN2EN ||
                id == IDC_BTN_UPPER || id == IDC_BTN_LOWER) {
         parentBg = RGB(255, 251, 235);
     } else if (id == IDC_BTN_DEDUP || id == IDC_BTN_SORT_ASC || id == IDC_BTN_SORT_DESC ||
-               id == IDC_BTN_SORT_LEN || id == IDC_BTN_REVERSE) {
+               id == IDC_BTN_SORT_LEN || id == IDC_BTN_REVERSE || id == IDC_BTN_CLEAN_TABLE) {
         parentBg = RGB(245, 243, 255);
     } else if (id == IDC_BTN_FIND_NEXT || id == IDC_BTN_REPLACE_ALL) {
         parentBg = RGB(238, 242, 255);
@@ -815,7 +819,7 @@ void MainWindow::drawOwnerButton(const DRAWITEMSTRUCT *dis) {
     } else if (id == IDC_BTN_S2T || id == IDC_BTN_IMPORT_CSR) {
         setWhiteKey(Color(255, 240, 253, 250), Color(255, 204, 251, 241), Color(255, 45, 212, 191));
     } else if (id == IDC_BTN_DEL_EMPTY || id == IDC_BTN_MERGE_EMPTY || id == IDC_BTN_TRIM_BOTH ||
-               id == IDC_BTN_TRIM_START || id == IDC_BTN_TRIM_END) {
+               id == IDC_BTN_TRIM_START || id == IDC_BTN_TRIM_END || id == IDC_BTN_STRIP_CTRL) {
         setWhiteKey(Color(255, 239, 246, 255), Color(255, 219, 234, 254), Color(255, 96, 165, 250));
     } else if (id == IDC_BTN_STRIP_HTML || id == IDC_BTN_TO_LF || id == IDC_BTN_TO_CRLF) {
         setWhiteKey(Color(255, 240, 249, 255), Color(255, 224, 242, 254), Color(255, 56, 189, 248));
@@ -824,7 +828,7 @@ void MainWindow::drawOwnerButton(const DRAWITEMSTRUCT *dis) {
                id == IDC_BTN_UPPER || id == IDC_BTN_LOWER) {
         setWhiteKey(Color(255, 255, 251, 235), Color(255, 254, 243, 199), Color(255, 245, 158, 11));
     } else if (id == IDC_BTN_DEDUP || id == IDC_BTN_SORT_ASC || id == IDC_BTN_SORT_DESC ||
-               id == IDC_BTN_SORT_LEN || id == IDC_BTN_REVERSE) {
+               id == IDC_BTN_SORT_LEN || id == IDC_BTN_REVERSE || id == IDC_BTN_CLEAN_TABLE) {
         setWhiteKey(Color(255, 245, 243, 255), Color(255, 237, 233, 254), Color(255, 167, 139, 250));
     } else {
         setWhiteKey(Color(255, 241, 245, 249), Color(255, 226, 232, 240), Color(255, 148, 163, 184));
@@ -964,11 +968,13 @@ std::wstring MainWindow::readEditorControlText() const {
 
 std::wstring MainWindow::getEditorText() const {
     if (m_largeMode) return m_largeDoc;
+    if (!m_rawCtrlDoc.empty()) return m_rawCtrlDoc;
     return readEditorControlText();
 }
 
 const std::wstring &MainWindow::getFullTextRef(std::wstring &scratch) const {
     if (m_largeMode) return m_largeDoc;
+    if (!m_rawCtrlDoc.empty()) return m_rawCtrlDoc;
     scratch = readEditorControlText();
     return scratch;
 }
@@ -1016,10 +1022,13 @@ void MainWindow::setEditorText(std::wstring &&text) {
     if (wantLarge) {
         m_largeMode = true;
         m_largeDoc = std::move(text);
+        m_rawCtrlDoc.clear();
+        m_rawCtrlDoc.shrink_to_fit();
         m_largeChars = chars;
         m_largeLines = lines;
         m_largeFindCursor = 0;
         std::wstring preview = buildLargePreview(m_largeDoc);
+        for (wchar_t &c : preview) if (c == L'\0') c = 0x2400;
         setRichEditTextRaw(preview);
         SendMessageW(m_editor, EM_SETREADONLY, TRUE, 0);
         updateStatusBar(&m_largeDoc, &chars, &lines);
@@ -1032,9 +1041,28 @@ void MainWindow::setEditorText(std::wstring &&text) {
         m_largeLines = 0;
         m_largeFindCursor = 0;
         SendMessageW(m_editor, EM_SETREADONLY, FALSE, 0);
-        setRichEditTextRaw(text);
-        updateStatusBar(&text, &chars, &lines);
-        if (m_activeTab == 1) updateMatchCount(&text);
+
+        bool hasRichEditMangledCtrl = false;
+        for (wchar_t c : text) {
+            if (c == L'\0' || c == 0x0B || c == 0x0C) {
+                hasRichEditMangledCtrl = true;
+                break;
+            }
+        }
+        if (hasRichEditMangledCtrl) {
+            m_rawCtrlDoc = std::move(text);
+            std::wstring display = m_rawCtrlDoc;
+            for (wchar_t &c : display) if (c == L'\0') c = 0x2400;
+            setRichEditTextRaw(display);
+            updateStatusBar(&m_rawCtrlDoc, &chars, &lines);
+            if (m_activeTab == 1) updateMatchCount(&m_rawCtrlDoc);
+        } else {
+            m_rawCtrlDoc.clear();
+            m_rawCtrlDoc.shrink_to_fit();
+            setRichEditTextRaw(text);
+            updateStatusBar(&text, &chars, &lines);
+            if (m_activeTab == 1) updateMatchCount(&text);
+        }
     }
     if (prevLarge != m_largeMode) {
         RECT rcHintRow = { m_rcEditorCard.left, m_rcHeader.bottom, m_rcEditorCard.right, m_rcEditorCard.top };
@@ -1207,6 +1235,7 @@ void MainWindow::openFilePath(const std::wstring &path) {
 
 void MainWindow::onCommand(int id, int notifyCode, HWND) {
     if (id == IDC_EDITOR && notifyCode == EN_CHANGE && !m_updatingEditor && !m_largeMode) {
+        m_rawCtrlDoc.clear();
         updateStatusBar();
         if (m_activeTab == 1) updateMatchCount();
         return;
@@ -1288,6 +1317,7 @@ void MainWindow::onCommand(int id, int notifyCode, HWND) {
     case IDC_BTN_TRIM_BOTH: applyTransform(L"去首尾空格", [](const std::wstring &s) { return tp::trimLines(s, true, true); }); break;
     case IDC_BTN_TRIM_START: applyTransform(L"去行首空格", [](const std::wstring &s) { return tp::trimLines(s, true, false); }); break;
     case IDC_BTN_TRIM_END: applyTransform(L"去行尾空格", [](const std::wstring &s) { return tp::trimLines(s, false, true); }); break;
+    case IDC_BTN_STRIP_CTRL: onStripControlChars(); break;
     case IDC_BTN_STRIP_HTML: applyTransform(L"去 HTML 标签", tp::stripHtmlTags); break;
     case IDC_BTN_TO_LF: applyTransform(L"换行转 LF", [](const std::wstring &s) { return tp::convertLineEndings(s, false); }); break;
     case IDC_BTN_TO_CRLF: applyTransform(L"换行转 CRLF", [](const std::wstring &s) { return tp::convertLineEndings(s, true); }); break;
@@ -1304,6 +1334,7 @@ void MainWindow::onCommand(int id, int notifyCode, HWND) {
     case IDC_BTN_SORT_DESC: applyTransform(L"降序排列", tp::sortLinesDesc); break;
     case IDC_BTN_SORT_LEN: applyTransform(L"按行长排序", tp::sortLinesByLength); break;
     case IDC_BTN_REVERSE: applyTransform(L"行序倒置", tp::reverseLines); break;
+    case IDC_BTN_CLEAN_TABLE: onCleanBrokenTable(); break;
 
     case IDC_BTN_FIND_NEXT: onFindNext(); break;
     case IDC_BTN_REPLACE_ALL: onReplaceAll(); break;
@@ -1800,5 +1831,80 @@ void MainWindow::onFilterLines(bool keepMatching) {
     else pushUndoSnapshot(std::move(scratch));
     setEditorText(std::move(after));
     m_statusLeft = keepMatching ? L"已保留匹配行" : L"已删除匹配行";
+    InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+}
+
+void MainWindow::onCleanBrokenTable() {
+    auto t0 = std::chrono::steady_clock::now();
+    std::wstring scratch;
+    const std::wstring &beforeRef = getFullTextRef(scratch);
+    if (beforeRef.empty()) {
+        m_statusLeft = L"当前编辑器为空";
+        InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+        return;
+    }
+    size_t beforeChars = 0, beforeLines = 0;
+    if (m_largeMode) {
+        beforeLines = m_largeLines;
+    } else {
+        countCharsAndLines(beforeRef, beforeChars, beforeLines);
+    }
+
+    tp::CleanTableStats stats{};
+    std::wstring after = tp::cleanBrokenTableLines(beforeRef, &stats);
+    if (after == beforeRef) {
+        m_statusLeft = L"断行清理：未发现断行垃圾";
+        InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+        return;
+    }
+
+    size_t afterChars = 0, afterLines = 0;
+    countCharsAndLines(after, afterChars, afterLines);
+    if (m_largeMode) pushUndoSnapshot(std::move(m_largeDoc));
+    else pushUndoSnapshot(std::move(scratch));
+    setEditorText(std::move(after));
+
+    long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    wchar_t buf[200];
+    size_t fixed = stats.totalFixed();
+    if (fixed > 0) {
+        wsprintfW(buf, L"断行清理完成：共清理 %Iu 个断行（%Iu -> %Iu 行 · %I64d ms）",
+                  fixed, beforeLines, afterLines, ms);
+    } else {
+        wsprintfW(buf, L"断行清理完成：共清理 0 个断行，已规范表格引号/制表符（%I64d ms）", ms);
+    }
+    m_statusLeft = buf;
+    InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+}
+
+void MainWindow::onStripControlChars() {
+    auto t0 = std::chrono::steady_clock::now();
+    std::wstring scratch;
+    const std::wstring &beforeRef = getFullTextRef(scratch);
+    if (beforeRef.empty()) {
+        m_statusLeft = L"当前编辑器为空";
+        InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+        return;
+    }
+
+    size_t removed = 0;
+    std::wstring after = tp::stripControlChars(beforeRef, &removed);
+    if (removed == 0) {
+        m_statusLeft = L"去控制字符：未发现非法控制字符";
+        InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
+        return;
+    }
+
+    if (m_largeMode) pushUndoSnapshot(std::move(m_largeDoc));
+    else if (!m_rawCtrlDoc.empty()) pushUndoSnapshot(std::move(m_rawCtrlDoc));
+    else pushUndoSnapshot(std::move(scratch));
+    setEditorText(std::move(after));
+
+    long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    wchar_t buf[160];
+    wsprintfW(buf, L"去控制字符完成：共清理 %Iu 个非法控制字符（%I64d ms）", removed, ms);
+    m_statusLeft = buf;
     InvalidateRect(m_hwnd, &m_rcStatus, FALSE);
 }

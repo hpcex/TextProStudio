@@ -523,6 +523,11 @@ inline bool isBlankChar(wchar_t c) {
     return c == L' ' || c == L'\t' || c == 0x3000;
 }
 
+inline bool isIllegalControlChar(wchar_t c) {
+    unsigned short u = (unsigned short)c;
+    return (u <= 0x08) || u == 0x0B || u == 0x0C || (u >= 0x0E && u <= 0x1F) || u == 0x7F;
+}
+
 bool isBlankLine(const std::wstring &s) {
     for (wchar_t c : s) {
         if (!isBlankChar(c)) return false;
@@ -823,8 +828,9 @@ std::wstring convertSimpToTrad(const std::wstring &text, bool convertQuotes, con
 }
 
 std::wstring smartParagraphReflow(const std::wstring &text) {
+    std::wstring cleaned = stripControlChars(text);
     std::wstring le;
-    auto lines = splitLines(text, le);
+    auto lines = splitLines(cleaned, le);
 
     auto visualWidth = [](const std::wstring &s) -> int {
         int w = 0;
@@ -947,6 +953,44 @@ std::wstring trimLines(const std::wstring &text, bool trimStart, bool trimEnd) {
     auto lines = splitLines(text, le);
     for (auto &l : lines) l = trimSpaces(l, trimStart, trimEnd);
     return joinLines(lines, le);
+}
+
+std::wstring stripControlChars(const std::wstring &text, size_t *outRemoved) {
+    if (outRemoved) *outRemoved = 0;
+    if (text.empty()) return text;
+
+    const wchar_t *p = text.data();
+    const size_t n = text.size();
+
+    // Fast scan: if no illegal control chars exist, avoid allocating a copy
+    size_t firstBad = n;
+    for (size_t i = 0; i < n; ++i) {
+        if (isIllegalControlChar(p[i])) {
+            firstBad = i;
+            break;
+        }
+    }
+    if (firstBad == n) return text;
+
+    std::wstring out;
+    out.resize(n);
+    wchar_t *dst = &out[0];
+    if (firstBad > 0) {
+        std::memcpy(dst, p, firstBad * sizeof(wchar_t));
+    }
+    size_t w = firstBad;
+    size_t removed = 0;
+    for (size_t i = firstBad; i < n; ++i) {
+        wchar_t c = p[i];
+        if (isIllegalControlChar(c)) {
+            removed++;
+        } else {
+            dst[w++] = c;
+        }
+    }
+    out.resize(w);
+    if (outRemoved) *outRemoved = removed;
+    return out;
 }
 
 std::wstring stripHtmlTags(const std::wstring &text) {
@@ -1502,6 +1546,143 @@ std::wstring reverseLines(const std::wstring &text) {
     auto spans = splitRawSpans(text, le);
     std::reverse(spans.begin(), spans.end());
     return joinSpans(text.data(), spans, le);
+}
+
+std::wstring cleanBrokenTableLines(const std::wstring &text, CleanTableStats *outStats) {
+    if (outStats) *outStats = {};
+    if (text.empty()) return text;
+
+    const bool useCrlf = (text.find(L"\r\n") != std::wstring::npos);
+    const wchar_t *p = text.data();
+    const size_t n = text.size();
+
+    auto isAsciiAlnum = [](wchar_t c) {
+        return (c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
+    };
+
+    // Pass 1: O(N) RFC-4180 / Excel TSV quoted-cell unwrapping & multiline restoration.
+    // Bounded lookahead (max 16 lines / 8192 chars) guarantees stray non-table quotes never swallow the file.
+    std::wstring pass1;
+    pass1.reserve(n);
+    std::wstring cellBuf;
+    cellBuf.reserve(256);
+    size_t mergedBreaks = 0;
+
+    bool atFieldStart = true;
+    size_t i = 0;
+    while (i < n) {
+        wchar_t c = p[i];
+        if (atFieldStart && c == L'"') {
+            // Try parsing a properly terminated Excel/TSV quoted field
+            size_t j = i + 1;
+            size_t nlSeen = 0;
+            bool closed = false;
+            bool hadEmbeddedCtrl = false;
+            cellBuf.clear();
+
+            while (j < n && (j - i) <= 8192 && nlSeen <= 16) {
+                wchar_t ch = p[j];
+                if (ch == L'"') {
+                    if (j + 1 < n && p[j + 1] == L'"') {
+                        // Escaped quote "" -> "
+                        cellBuf.push_back(L'"');
+                        j += 2;
+                        continue;
+                    }
+                    // Valid closing quote must be followed by tab, newline, or EOF
+                    if (j + 1 >= n || p[j + 1] == L'\t' || p[j + 1] == L'\r' || p[j + 1] == L'\n') {
+                        closed = true;
+                        j += 1;
+                        break;
+                    }
+                    // Unescaped internal quote -> abort quoted-cell parse
+                    break;
+                } else if (ch == L'\r' || ch == L'\n') {
+                    if (ch == L'\r' && j + 1 < n && p[j + 1] == L'\n') j += 2;
+                    else j += 1;
+                    nlSeen++;
+                    hadEmbeddedCtrl = true;
+                    // Insert single space only if joining two ASCII alphanumeric words
+                    if (!cellBuf.empty() && isAsciiAlnum(cellBuf.back()) && j < n && isAsciiAlnum(p[j])) {
+                        cellBuf.push_back(L' ');
+                    }
+                } else if (ch == L'\t') {
+                    hadEmbeddedCtrl = true;
+                    j += 1;
+                } else {
+                    cellBuf.push_back(ch);
+                    j += 1;
+                }
+            }
+
+            if (closed) {
+                mergedBreaks += nlSeen;
+                if (hadEmbeddedCtrl) {
+                    size_t l = 0, r = cellBuf.size();
+                    while (l < r && isBlankChar(cellBuf[l])) l++;
+                    while (r > l && isBlankChar(cellBuf[r - 1])) r--;
+                    pass1.append(cellBuf.data() + l, r - l);
+                } else {
+                    pass1.append(cellBuf);
+                }
+                i = j;
+                atFieldStart = false;
+                continue;
+            }
+        }
+
+        if (c == L'\t') {
+            pass1.push_back(L'\t');
+            atFieldStart = true;
+            i++;
+        } else if (c == L'\r') {
+            if (i + 1 < n && p[i + 1] == L'\n') i += 2;
+            else i += 1;
+            if (useCrlf) pass1.append(L"\r\n");
+            else pass1.push_back(L'\n');
+            atFieldStart = true;
+        } else if (c == L'\n') {
+            i += 1;
+            if (useCrlf) pass1.append(L"\r\n");
+            else pass1.push_back(L'\n');
+            atFieldStart = true;
+        } else {
+            pass1.push_back(c);
+            atFieldStart = false;
+            i++;
+        }
+    }
+
+    // Pass 2: Drop pure-garbage orphan lines (empty/whitespace-only or only tabs/spaces + lone quote(s))
+    std::wstring le;
+    auto spans = splitRawSpans(pass1, le);
+    const wchar_t *p1 = pass1.data();
+    std::vector<RawSpan> cleanSpans;
+    cleanSpans.reserve(spans.size());
+
+    size_t removedGarbage = 0;
+    for (const auto &sp : spans) {
+        bool hasRealContent = false;
+        for (uint32_t k = 0; k < sp.len; ++k) {
+            wchar_t ch = p1[sp.off + k];
+            if (!isBlankChar(ch) && ch != L'"') {
+                hasRealContent = true;
+                break;
+            }
+        }
+        if (hasRealContent) {
+            cleanSpans.push_back(sp);
+        } else {
+            removedGarbage++;
+        }
+    }
+
+    if (outStats) {
+        outStats->mergedBreaks = mergedBreaks;
+        outStats->removedGarbage = removedGarbage;
+    }
+
+    return joinSpans(p1, cleanSpans, useCrlf ? L"\r\n" : L"\n");
 }
 
 std::wstring filterLines(const std::wstring &text, const std::wstring &pattern,

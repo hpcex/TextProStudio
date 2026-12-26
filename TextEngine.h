@@ -68,6 +68,7 @@ std::wstring smartParagraphReflow(const std::wstring &text);
 std::wstring removeEmptyLines(const std::wstring &text);
 std::wstring mergeEmptyLines(const std::wstring &text);
 std::wstring trimLines(const std::wstring &text, bool trimStart, bool trimEnd);
+std::wstring stripControlChars(const std::wstring &text, size_t *outRemoved = nullptr);
 std::wstring stripHtmlTags(const std::wstring &text);
 std::wstring convertLineEndings(const std::wstring &text, bool toCrlf);
 
@@ -84,7 +85,14 @@ std::wstring deduplicateLines(const std::wstring &text);
 std::wstring sortLinesAsc(const std::wstring &text);
 std::wstring sortLinesDesc(const std::wstring &text);
 std::wstring sortLinesByLength(const std::wstring &text);
+struct CleanTableStats {
+    size_t mergedBreaks = 0;
+    size_t removedGarbage = 0;
+    size_t totalFixed() const { return mergedBreaks + removedGarbage; }
+};
+
 std::wstring reverseLines(const std::wstring &text);
+std::wstring cleanBrokenTableLines(const std::wstring &text, CleanTableStats *outStats = nullptr);
 std::wstring filterLines(const std::wstring &text, const std::wstring &pattern,
                          bool isRegex, bool ignoreCase, bool keepMatching, std::wstring &errMsg);
 

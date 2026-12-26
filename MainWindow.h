@@ -66,6 +66,8 @@ private:
     void onFindNext();
     void onReplaceAll();
     void onFilterLines(bool keepMatching);
+    void onCleanBrokenTable();
+    void onStripControlChars();
 
     HINSTANCE m_hInst = nullptr;
     HWND m_hwnd = nullptr;
@@ -116,13 +118,13 @@ private:
     HWND m_chkQuotes = nullptr, m_lblDict = nullptr;
     HWND m_btnReflow = nullptr;
     HWND m_btnDelEmpty = nullptr, m_btnMergeEmpty = nullptr, m_btnTrimBoth = nullptr;
-    HWND m_btnTrimStart = nullptr, m_btnTrimEnd = nullptr;
+    HWND m_btnTrimStart = nullptr, m_btnTrimEnd = nullptr, m_btnStripCtrl = nullptr;
     HWND m_btnStripHtml = nullptr, m_btnToLf = nullptr, m_btnToCrlf = nullptr;
     HWND m_btnFullToHalf = nullptr, m_btnHalfToFull = nullptr;
     HWND m_btnEn2Cn = nullptr, m_btnCn2En = nullptr;
     HWND m_btnUpper = nullptr, m_btnLower = nullptr;
     HWND m_btnDedup = nullptr, m_btnSortAsc = nullptr, m_btnSortDesc = nullptr;
-    HWND m_btnSortLen = nullptr, m_btnReverse = nullptr;
+    HWND m_btnSortLen = nullptr, m_btnReverse = nullptr, m_btnCleanTable = nullptr;
 
     // Tab 1 controls
     std::vector<HWND> m_tab1Controls;
@@ -149,4 +151,7 @@ private:
     size_t m_largeChars = 0;
     size_t m_largeLines = 0;
     size_t m_largeFindCursor = 0;
+
+    // Preserves exact unmangled small text when it contains NUL/VT/FF that RichEdit would alter
+    std::wstring m_rawCtrlDoc;
 };
